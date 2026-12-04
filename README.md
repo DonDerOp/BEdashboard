@@ -2,11 +2,16 @@
 
 Financieel overzicht, aanvullende prijzen en een eigen SOC-berekening voor het Balansenergie-dashboard.
 
-## Download — versie 7.4 (stabiel)
+> **Voortzetting.** Dit project gaat verder op het geweldige werk van [paqpaqpaq](https://github.com/paqpaqpaq), die Balansenergie All-in heeft bedacht en tot en met versie 7.4 heeft gebouwd in [paqpaqpaq/BEdashboard](https://github.com/paqpaqpaq/BEdashboard). Hij is geen klant van Balans Energie meer en kan de plugin daardoor niet meer testen. Vanaf versie 7.5 loopt de ontwikkeling in deze repository door. Dank, paqpaqpaq!
+>
+> Had je de plugin al geïnstalleerd vanaf de oude repository? Installeer het userscript dan één keer opnieuw via de link hieronder. Naam, instellingen en bewaarde historie blijven behouden, en updates komen daarna weer vanzelf.
 
-- **[Userscript installeren](https://raw.githubusercontent.com/paqpaqpaq/BEdashboard/main/Balansenergie-All-in.user.js)** — Safari/Userscripts of Chrome/Edge/Tampermonkey.
-- **[Chrome/Edge-extensie downloaden](https://github.com/paqpaqpaq/BEdashboard/raw/main/BE_dashboard_7_4.zip)** — uitpakken en via `chrome://extensions` → Ontwikkelaarsmodus → Uitgepakte extensie laden.
-- **[Tekstversie om te plakken](https://github.com/paqpaqpaq/BEdashboard/raw/main/Balansenergie-All-in-v7.4.txt)** · [Wijzigingen](CHANGELOG.md).
+## Download — versie 7.5 (stabiel)
+
+- **[Userscript installeren](https://raw.githubusercontent.com/DonDerOp/BEdashboard/main/Balansenergie-All-in.user.js)** — Safari/Userscripts of Chrome/Edge/Tampermonkey.
+- **[Chrome/Edge-extensie downloaden](https://github.com/DonDerOp/BEdashboard/raw/main/BE_dashboard_7_5.zip)** — uitpakken en via `chrome://extensions` → Ontwikkelaarsmodus → Uitgepakte extensie laden.
+- **Firefox:** gebruik het userscript met Tampermonkey, of laad de extensie tijdelijk: download [BE_dashboard_7_5_firefox.zip](https://github.com/DonDerOp/BEdashboard/raw/main/BE_dashboard_7_5_firefox.zip), pak hem uit, open `about:debugging#/runtime/this-firefox` → **Tijdelijke add-on laden** → kies `manifest.json` (Firefox 128 of nieuwer; na een herstart van Firefox opnieuw laden).
+- **[Tekstversie om te plakken](https://github.com/DonDerOp/BEdashboard/raw/main/Balansenergie-All-in-v7.5.txt)** · [Wijzigingen](CHANGELOG.md).
 
 Vervang de bestaande versie en herlaad het dashboard. Gebruik één hoofdvariant tegelijk: schakel de versie 6-beta en losse SOC-, BID-, EPEX- en break-even-plugins uit wanneer je deze versie installeert. De beta gebruikt een apart installatiekanaal en wordt daardoor niet automatisch vervangen door de stabiele versie. Bestaande instellingen en lokaal bewaarde historie blijven behouden in dezelfde browser en voor dezelfde installatie.
 
@@ -22,7 +27,7 @@ Balans levert sinds 18 november geen volledige onbalansprijzen meer. Versie 6.8 
 3. Per ongeluk geweigerd? Tampermonkey-dashboard → script *Balansenergie All-in* → tabblad **Instellingen** → bij *XHR-beveiliging* `services.tenergy.nl` toevoegen aan de witte lijst (en uit de zwarte lijst halen). Opslaan en het dashboard herladen.
 
 **Chrome-/Edge-extensie (zip)**
-1. Download [BE_dashboard_7_4.zip](https://github.com/paqpaqpaq/BEdashboard/raw/main/BE_dashboard_7_4.zip) en pak uit over je bestaande extensiemap (of in een nieuwe map).
+1. Download [BE_dashboard_7_5.zip](https://github.com/DonDerOp/BEdashboard/raw/main/BE_dashboard_7_5.zip) en pak uit over je bestaande extensiemap (of in een nieuwe map).
 2. Ga naar `chrome://extensions` (of `edge://extensions`) en klik bij *Balansenergie All-in* op **Herladen**. Nieuwe map? Dan **Uitgepakte extensie laden** en de oude verwijderen.
 3. Controleer onder **Details → Sitetoegang** dat **Op alle vermelde sites** is gekozen.
 
@@ -37,10 +42,10 @@ Je eigen BIDs zijn alleen nog live te zien, in de eerste minuten van een kwartie
 ## Wat verandert er van 5 naar 6?
 
 - **Een eigen Financieel-scherm:** maandstaat, stroomresultaten, gemiddelde import- en exporttarieven, voorschotten, vaste kosten, belastingen en saldo bij elkaar. Kies een maand, contractjaar of eigen periode en bekijk de prognose voor de resterende contractperiode. Het oorspronkelijke BE-resultatenscherm blijft beschikbaar.
-- **EPEX in de forecast:** kwartierprijzen in de SOC-forecastgrafiek, met een eigen schakelaar in de legenda en prijsinformatie in de gezamenlijke tooltip.
+- **EPEX in de forecast:** kwartierprijzen in de SOC-forecastgrafiek, met een eigen schakelaar in de legenda en prijsinformatie in de gezamenlijke tooltip. Sinds 7.5 is dat een eigen grafiek onder "Verbruik en opwek", omdat Balans de SOC-grafiek van de pagina Voorspelling heeft gehaald.
 - **Dagtotalen bij het vermogen:** in Actueel staat bij net, batterij, verbruik en PV-opwek ook het dagtotaal in kWh. `~` betekent dat een deel van de meetgegevens ontbreekt.
 - **Day-ahead verwerken:** geplande importkwartieren gebruiken de dynamische prijs van Balans, of de aangeleverde combinatie met aFRR. De lopende telling en voorlopige dagcache bewaren deze marktkeuze ook na herladen. Ontbrekende planning of prijzen blijven ongeprijsd; beschikbare Balans-dagbedragen hebben altijd voorrang in Financieel.
-- **Coulombtelling in/uit:** een onafhankelijke blauwe SOC-lijn in Actueel en Forecast, berekend uit het accuvermogen op het BE-dashboard. Met bewaarde historie, handmatig herijken en automatische ijking rond 10% en 95%. De forecast blijft binnen 5–100%. De chemische inhoud en kWh in SOC-tooltips zijn met `~` gemarkeerde schattingen op basis van de spanningscurve; ze blijven afhankelijk van de SOC-telling. De vooruitblik volgt de verwachte SOC-beweging van Balans SOC p50, inclusief geplande im- en export, vanaf de eigen actuele SOC. Dit is een prognose; bij ontbrekende p50-bron blijft de PV-/verbruiksraming beschikbaar.
+- **Coulombtelling in/uit:** een onafhankelijke blauwe SOC-lijn in Actueel en Forecast, berekend uit het accuvermogen op het BE-dashboard. Met bewaarde historie, handmatig herijken en automatische ijking rond 10% en 95%. De forecast blijft binnen 5–100% en volgt sinds 7.5 de energiebalans uit de voorspelling van Balans (PV − verbruik + import − export). De chemische inhoud en kWh in SOC-tooltips zijn met `~` gemarkeerde schattingen op basis van de spanningscurve; ze blijven afhankelijk van de SOC-telling. De vooruitblik volgt de verwachte SOC-beweging van Balans SOC p50, inclusief geplande im- en export, vanaf de eigen actuele SOC. Dit is een prognose; bij ontbrekende p50-bron blijft de PV-/verbruiksraming beschikbaar.
 - **Zelf de accucapaciteit bepalen:** vul kWh in, of gebruik gemiddelde FCC in Ah (maximaal 330 Ah per accu) en het aantal accu’s. De Coulombtelling gebruikt een gemeten spanningsprofiel. De capaciteit uit Account wordt niet automatisch overgenomen.
 - **BID-historie bewaren:** waargenomen biedingen blijven lokaal beschikbaar na herladen. Beschikbare gemiste biedingen worden teruggezocht; herkenbare historische prijsgrenzen kunnen ontbrekende lijnen aanvullen als onzekere reconstructie. Die krijgen `~` en uitleg in de tooltip. Rechtstreeks waargenomen BIDs hebben voorrang; niet ieder gemist bod is terug te halen. De aFRR BID-schakelaar verbergt alleen de lijnen, terwijl het verzamelen doorgaat zolang de browser uitvoering toestaat.
 - **Verbeterd gebruik op smartphones:** het dashboardmenu blijft bereikbaar vanuit Financieel en grafieken herstellen bij openen, draaien en terugkeren naar de pagina. SOC-lijnen hebben een gezamenlijke tijdsaanduiding bij aanwijzen.
@@ -53,6 +58,17 @@ De bestaande functies uit versie 5 blijven beschikbaar, waaronder EPEX, break-ev
 
 De getoonde resultaten zijn berekeningen, geen officiële afrekening. Ontbrekende brondata worden niet als nul ingevuld. Voorschotten zijn berekend op basis van je instellingen, geen gecontroleerd betalingsoverzicht.
 
-[Changelog](CHANGELOG.md) · [Probleem melden](https://github.com/paqpaqpaq/BEdashboard/issues)
+[Changelog](CHANGELOG.md) · [Probleem melden](https://github.com/DonDerOp/BEdashboard/issues)
 
 EPEX-bron: [Nord Pool](https://data.nordpoolgroup.com/auction/day-ahead/prices?deliveryAreas=NL&currency=EUR). Userscript-updates gebruiken de vaste installatie-URL; de uitgepakte Chrome/Edge-extensie werk je handmatig bij.
+
+## Ontwikkelen en testen
+
+Nodig: [Node.js](https://nodejs.org/) en git. Zet `git config core.autocrlf false` vóór het uitchecken; releasebestanden worden byte voor byte vergeleken.
+
+- **Tests:** `node tests/<naam>` per bestand, bijvoorbeeld `node tests/forecast-energy-balance.cjs`. Na een release moet `node tests/stable-release.cjs` slagen.
+- **Bron:** `Balansenergie-All-in.user.js` is de bron van waarheid. `extension/chrome/` is de extensie voor Chrome en Edge; `extension/firefox/` is daarvan afgeleid (zelfde bestanden, eigen manifest uit `scripts/firefox-manifest.cjs`) en bewerk je niet met de hand. `content.js` bevat hetzelfde pagina-deel als de userscript. `node scripts/release.mjs sync-extension` zet een userscript-wijziging over, `node scripts/release.mjs check` controleert of alles gelijk loopt.
+- **Testbestand:** `node scripts/release.mjs test 7.5` maakt `dist/Balansenergie-All-in-7.5-test.user.js` voor Tampermonkey. De extensie laad je rechtstreeks uit de repo: Chrome/Edge via *Uitgepakte extensie laden* → `extension/chrome/`, Firefox via *Tijdelijke add-on laden* → `extension/firefox/manifest.json`. Na een wijziging in `extension/chrome/` werkt `node scripts/release.mjs firefox` de Firefox-map bij.
+- **Release:** `node scripts/release.mjs <oud> <nieuw> "- changelogregel"` werkt versies, bevroren kopieën, README, CHANGELOG en beide zips (Chrome/Edge en Firefox) bij.
+
+Regels en geverifieerde feiten per versie staan in [AGENTS.md](AGENTS.md).

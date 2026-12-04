@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.5 — 4 december 2026
+
+- De SOC-grafiek op Voorspelling is terug. Balans Energie heeft hem uit het dashboard gehaald; All-in bouwt hem opnieuw op met de Coulombtelling, een SOC-prognose en de EPEX-lijn.
+- De SOC-prognose volgt de energiebalans uit de voorspelling van Balans (PV − verbruik + import − export), gestart op de actuele Coulombtelling.
+- Ingekochte day-ahead-kwartieren staan gearceerd in de grafiek, met kWh en bedrag erboven. Balans publiceert toekomstige inkoop niet meer; verwacht laden of ontladen via het net wordt daarom afgeleid uit de voorspelling en apart getoond als "verwacht".
+- Firefox-extensie (Firefox 128 of nieuwer) naast die voor Chrome en Edge.
+- De ontwikkeling gaat verder in DonDerOp/BEdashboard, voortbouwend op het werk van paqpaqpaq. Installeer het userscript één keer opnieuw vanaf de nieuwe link om updates te blijven krijgen.
+
 ## 7.4 — 1 december 2026
 
 - Prognose gebaseerd op dezelfde maand vorig jaar (werkelijke afname, teruglevering en bedragen) in plaats van seizoensfactoren op de laatste weken; zonder vorig jaar een ruwe raming.
