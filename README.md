@@ -6,6 +6,8 @@ Financieel overzicht, aanvullende prijzen en een eigen SOC-berekening voor het B
 >
 > Had je de plugin al geïnstalleerd vanaf de oude repository en blijft hij op 7.4 staan? Installeer het userscript dan één keer opnieuw via de link hieronder. Naam, instellingen en bewaarde historie blijven behouden, en updates komen daarna weer vanzelf.
 
+**Contact.** De ontwikkelaar van deze voortzetting blijft graag anoniem, maar leest mee in het Balans Energie-topic op Tweakers. Heb je een probleem, een vraag of een suggestie? Meld een fout via [Issues](https://github.com/DonDerOp/BEdashboard/issues) en stel vragen of deel ideeën via [Discussions](https://github.com/DonDerOp/BEdashboard/discussions).
+
 ## Onofficieel — gebruik op eigen risico
 
 - **Geen band met Balans Energie.** Balansenergie All-in is een hobbyproject van gebruikers. Het is niet gemaakt, goedgekeurd of ondersteund door Balans Energie en is daar op geen enkele manier aan gelieerd. De namen "Balans" en "Balansenergie" zijn van hun eigenaar en staan hier alleen om aan te geven voor welk dashboard de plugin bedoeld is.
