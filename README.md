@@ -4,14 +4,44 @@ Financieel overzicht, aanvullende prijzen en een eigen SOC-berekening voor het B
 
 > **Voortzetting.** Dit project gaat verder op het geweldige werk van [paqpaqpaq](https://github.com/paqpaqpaq), die Balansenergie All-in heeft bedacht en tot en met versie 7.4 heeft gebouwd in [paqpaqpaq/BEdashboard](https://github.com/paqpaqpaq/BEdashboard). Hij is geen klant van Balans Energie meer en kan de plugin daardoor niet meer testen. Vanaf versie 7.5 loopt de ontwikkeling in deze repository door. Dank, paqpaqpaq!
 >
-> Had je de plugin al geïnstalleerd vanaf de oude repository? Installeer het userscript dan één keer opnieuw via de link hieronder. Naam, instellingen en bewaarde historie blijven behouden, en updates komen daarna weer vanzelf.
+> Had je de plugin al geïnstalleerd vanaf de oude repository en blijft hij op 7.4 staan? Installeer het userscript dan één keer opnieuw via de link hieronder. Naam, instellingen en bewaarde historie blijven behouden, en updates komen daarna weer vanzelf.
 
-## Download — versie 7.5 (stabiel)
+## Installeren — versie 7.5 (stabiel)
 
-- **[Userscript installeren](https://raw.githubusercontent.com/DonDerOp/BEdashboard/main/Balansenergie-All-in.user.js)** — Safari/Userscripts of Chrome/Edge/Tampermonkey.
-- **[Chrome/Edge-extensie downloaden](https://github.com/DonDerOp/BEdashboard/raw/main/BE_dashboard_7_5.zip)** — uitpakken en via `chrome://extensions` → Ontwikkelaarsmodus → Uitgepakte extensie laden.
-- **Firefox:** gebruik het userscript met Tampermonkey, of laad de extensie tijdelijk: download [BE_dashboard_7_5_firefox.zip](https://github.com/DonDerOp/BEdashboard/raw/main/BE_dashboard_7_5_firefox.zip), pak hem uit, open `about:debugging#/runtime/this-firefox` → **Tijdelijke add-on laden** → kies `manifest.json` (Firefox 128 of nieuwer; na een herstart van Firefox opnieuw laden).
-- **[Tekstversie om te plakken](https://github.com/DonDerOp/BEdashboard/raw/main/Balansenergie-All-in-v7.5.txt)** · [Wijzigingen](CHANGELOG.md).
+De makkelijkste manier is het userscript met Tampermonkey: dat werkt zichzelf daarna bij. Gebruik één variant tegelijk (userscript óf extensie).
+
+### Chrome en Edge met Tampermonkey
+
+1. Installeer Tampermonkey uit de [Chrome Web Store](https://chromewebstore.google.com/detail/tampermonkey/dhdgffkkebhmkfjojejmpbldmpobfkfo) of, in Edge, uit [Edge-add-ons](https://microsoftedge.microsoft.com/addons/detail/tampermonkey/iikmkjmpaadaobahmlepeloendndfphd).
+2. Sta gebruikersscripts toe. Dit is een eis van de browser, niet van deze plugin; Tampermonkey meldt het zelf als het nog niet aan staat.
+   - Open `chrome://extensions` (Edge: `edge://extensions`) → **Tampermonkey** → **Details** → zet **Gebruikersscripts toestaan** aan.
+   - Staat die schakelaar er niet? Zet dan op dezelfde pagina **Ontwikkelaarsmodus** aan.
+3. Klik op **[Userscript installeren](https://raw.githubusercontent.com/DonDerOp/BEdashboard/main/Balansenergie-All-in.user.js)** en daarna op **Installeren**.
+4. Open het Balans-dashboard. Vraagt Tampermonkey of het script `services.tenergy.nl` of `dataportal-api.nordpoolgroup.com` mag benaderen, kies dan **Altijd toestaan** (domein).
+
+### Firefox met Tampermonkey
+
+1. Installeer Tampermonkey via [addons.mozilla.org](https://addons.mozilla.org/firefox/addon/tampermonkey/).
+2. Klik op **[Userscript installeren](https://raw.githubusercontent.com/DonDerOp/BEdashboard/main/Balansenergie-All-in.user.js)** en daarna op **Installeren**.
+3. Open het Balans-dashboard en kies **Altijd toestaan** (domein) bij de vragen over `services.tenergy.nl` en `dataportal-api.nordpoolgroup.com`.
+
+### Safari
+
+Installeer de app Userscripts en open daarna de link **[Userscript installeren](https://raw.githubusercontent.com/DonDerOp/BEdashboard/main/Balansenergie-All-in.user.js)**.
+
+### Zonder Tampermonkey: de extensie
+
+De extensie werkt zichzelf niet bij; bij elke nieuwe versie download je de zip opnieuw.
+
+- **Chrome en Edge:** download [BE_dashboard_7_5.zip](https://github.com/DonDerOp/BEdashboard/raw/main/BE_dashboard_7_5.zip) en pak hem uit. Open `chrome://extensions` (Edge: `edge://extensions`), zet **Ontwikkelaarsmodus** aan en kies **Uitgepakte extensie laden**.
+- **Firefox (128 of nieuwer):** download [BE_dashboard_7_5_firefox.zip](https://github.com/DonDerOp/BEdashboard/raw/main/BE_dashboard_7_5_firefox.zip) en pak hem uit. Open `about:debugging#/runtime/this-firefox`, kies **Tijdelijke add-on laden** en selecteer `manifest.json`. Na een herstart van Firefox laad je hem opnieuw.
+
+### Bijwerken
+
+- **Tampermonkey:** gaat vanzelf, meestal binnen een dag. Sneller: Tampermonkey-menu → *Hulpprogramma's* → *Controleren op updates van userscripts*. Het dashboard toont ook een balkje zodra er een nieuwere versie is.
+- **Extensie:** download de nieuwe zip, pak hem uit over de bestaande map en klik bij de extensie op **Herladen**.
+
+[Tekstversie om te plakken](https://github.com/DonDerOp/BEdashboard/raw/main/Balansenergie-All-in-v7.5.txt) · [Wijzigingen](CHANGELOG.md)
 
 Vervang de bestaande versie en herlaad het dashboard. Gebruik één hoofdvariant tegelijk: schakel de versie 6-beta en losse SOC-, BID-, EPEX- en break-even-plugins uit wanneer je deze versie installeert. De beta gebruikt een apart installatiekanaal en wordt daardoor niet automatisch vervangen door de stabiele versie. Bestaande instellingen en lokaal bewaarde historie blijven behouden in dezelfde browser en voor dezelfde installatie.
 
