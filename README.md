@@ -41,15 +41,15 @@ Installeer de app Userscripts en open daarna de link **[Userscript installeren](
 
 De extensie werkt zichzelf niet bij; bij elke nieuwe versie download je de zip opnieuw.
 
-- **Chrome en Edge:** download [BE_dashboard_7_5.zip](https://github.com/DonDerOp/BEdashboard/raw/main/BE_dashboard_7_5.zip) en pak hem uit. Open `chrome://extensions` (Edge: `edge://extensions`), zet **Ontwikkelaarsmodus** aan en kies **Uitgepakte extensie laden**.
-- **Firefox (128 of nieuwer):** download [BE_dashboard_7_5_firefox.zip](https://github.com/DonDerOp/BEdashboard/raw/main/BE_dashboard_7_5_firefox.zip) en pak hem uit. Open `about:debugging#/runtime/this-firefox`, kies **Tijdelijke add-on laden** en selecteer `manifest.json`. Na een herstart van Firefox laad je hem opnieuw.
+- **Chrome en Edge:** download [BE_dashboard_chrome.zip](https://github.com/DonDerOp/BEdashboard/releases/latest/download/BE_dashboard_chrome.zip) en pak hem uit. Open `chrome://extensions` (Edge: `edge://extensions`), zet **Ontwikkelaarsmodus** aan en kies **Uitgepakte extensie laden**.
+- **Firefox (128 of nieuwer):** download [BE_dashboard_firefox.zip](https://github.com/DonDerOp/BEdashboard/releases/latest/download/BE_dashboard_firefox.zip) en pak hem uit. Open `about:debugging#/runtime/this-firefox`, kies **Tijdelijke add-on laden** en selecteer `manifest.json`. Na een herstart van Firefox laad je hem opnieuw.
 
 ### Bijwerken
 
 - **Tampermonkey:** gaat vanzelf, meestal binnen een dag. Sneller: Tampermonkey-menu → *Hulpprogramma's* → *Controleren op updates van userscripts*. Het dashboard toont ook een balkje zodra er een nieuwere versie is.
 - **Extensie:** download de nieuwe zip, pak hem uit over de bestaande map en klik bij de extensie op **Herladen**.
 
-[Tekstversie om te plakken](https://github.com/DonDerOp/BEdashboard/raw/main/Balansenergie-All-in-v7.5.txt) · [Wijzigingen](CHANGELOG.md)
+[Wijzigingen](CHANGELOG.md) · [Alle releases](https://github.com/DonDerOp/BEdashboard/releases) · Het script als tekst om te plakken: open [Balansenergie-All-in.user.js](https://github.com/DonDerOp/BEdashboard/blob/main/Balansenergie-All-in.user.js) en kies *Raw* of het kopieerknopje.
 
 Vervang de bestaande versie en herlaad het dashboard. Gebruik één hoofdvariant tegelijk: schakel de versie 6-beta en losse SOC-, BID-, EPEX- en break-even-plugins uit wanneer je deze versie installeert. De beta gebruikt een apart installatiekanaal en wordt daardoor niet automatisch vervangen door de stabiele versie. Bestaande instellingen en lokaal bewaarde historie blijven behouden in dezelfde browser en voor dezelfde installatie.
 
@@ -65,7 +65,7 @@ Balans levert sinds 18 november geen volledige onbalansprijzen meer. Versie 6.8 
 3. Per ongeluk geweigerd? Tampermonkey-dashboard → script *Balansenergie All-in* → tabblad **Instellingen** → bij *XHR-beveiliging* `services.tenergy.nl` toevoegen aan de witte lijst (en uit de zwarte lijst halen). Opslaan en het dashboard herladen.
 
 **Chrome-/Edge-extensie (zip)**
-1. Download [BE_dashboard_7_5.zip](https://github.com/DonDerOp/BEdashboard/raw/main/BE_dashboard_7_5.zip) en pak uit over je bestaande extensiemap (of in een nieuwe map).
+1. Download [BE_dashboard_chrome.zip](https://github.com/DonDerOp/BEdashboard/releases/latest/download/BE_dashboard_chrome.zip) en pak uit over je bestaande extensiemap (of in een nieuwe map).
 2. Ga naar `chrome://extensions` (of `edge://extensions`) en klik bij *Balansenergie All-in* op **Herladen**. Nieuwe map? Dan **Uitgepakte extensie laden** en de oude verwijderen.
 3. Controleer onder **Details → Sitetoegang** dat **Op alle vermelde sites** is gekozen.
 
@@ -94,6 +94,8 @@ De bestaande functies uit versie 5 blijven beschikbaar, waaronder EPEX, break-ev
 
 [Versie 5.0 en bijbehorende downloads](https://github.com/paqpaqpaq/BEdashboard/releases/tag/v5.0) blijven beschikbaar als vorige versie. De vaste installatie- en update-URL volgen voortaan versie 6.
 
+Versies tot en met 7.4 staan als losse bestanden in de repository van [paqpaqpaq](https://github.com/paqpaqpaq/BEdashboard). In deze repository zijn ze uit de map gehaald; ze blijven terug te vinden in de git-historie onder de tag `archief-releases-tm-7.5`.
+
 De getoonde resultaten zijn berekeningen, geen officiële afrekening. Ontbrekende brondata worden niet als nul ingevuld. Voorschotten zijn berekend op basis van je instellingen, geen gecontroleerd betalingsoverzicht.
 
 [Changelog](CHANGELOG.md) · [Probleem melden](https://github.com/DonDerOp/BEdashboard/issues)
@@ -107,6 +109,6 @@ Nodig: [Node.js](https://nodejs.org/) en git. Zet `git config core.autocrlf fals
 - **Tests:** `node tests/<naam>` per bestand, bijvoorbeeld `node tests/forecast-energy-balance.cjs`. Na een release moet `node tests/stable-release.cjs` slagen.
 - **Bron:** `Balansenergie-All-in.user.js` is de bron van waarheid. `extension/chrome/` is de extensie voor Chrome en Edge; `extension/firefox/` is daarvan afgeleid (zelfde bestanden, eigen manifest uit `scripts/firefox-manifest.cjs`) en bewerk je niet met de hand. `content.js` bevat hetzelfde pagina-deel als de userscript. `node scripts/release.mjs sync-extension` zet een userscript-wijziging over, `node scripts/release.mjs check` controleert of alles gelijk loopt.
 - **Testbestand:** `node scripts/release.mjs test 7.5` maakt `dist/Balansenergie-All-in-7.5-test.user.js` voor Tampermonkey. De extensie laad je rechtstreeks uit de repo: Chrome/Edge via *Uitgepakte extensie laden* → `extension/chrome/`, Firefox via *Tijdelijke add-on laden* → `extension/firefox/manifest.json`. Na een wijziging in `extension/chrome/` werkt `node scripts/release.mjs firefox` de Firefox-map bij.
-- **Release:** `node scripts/release.mjs <oud> <nieuw> "- changelogregel"` werkt versies, bevroren kopieën, README, CHANGELOG en beide zips (Chrome/Edge en Firefox) bij.
+- **Release:** `node scripts/release.mjs <oud> <nieuw> "- changelogregel"` werkt versies, README en CHANGELOG bij en zet beide zips in `dist/`. Na de push maak je op GitHub een release met tag `v<nieuw>` en voeg je `dist/BE_dashboard_chrome.zip` en `dist/BE_dashboard_firefox.zip` toe als bijlage; de downloadlinks hierboven wijzen altijd naar de nieuwste release. Releasebestanden komen niet meer in de repository.
 
 Regels en geverifieerde feiten per versie staan in [AGENTS.md](AGENTS.md).

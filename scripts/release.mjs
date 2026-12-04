@@ -4,7 +4,7 @@
 //   node scripts/release.mjs test 7.5              -> dist/Balansenergie-All-in-7.5-test.user.js (niets in de repo wijzigt)
 //   node scripts/release.mjs firefox               -> extension/firefox/ opnieuw afleiden uit extension/chrome/ (eigen manifest)
 //   node scripts/release.mjs sync-extension        -> past de nog niet gecommitte userscript-wijziging toe op de extensie
-//   node scripts/release.mjs 7.4 7.5 "- regel"     -> versiestrings, meta, bevroren kopieën, README, CHANGELOG, tests, zips (Chrome/Edge en Firefox)
+//   node scripts/release.mjs 7.4 7.5 "- regel"     -> versiestrings, meta, README, CHANGELOG, tests; zips in dist/ voor de GitHub Release
 //
 // Een release pas draaien na akkoord van de beheerder op het testbestand; daarna `node tests/stable-release.cjs`.
 import { execFileSync, execSync } from 'node:child_process';
@@ -17,6 +17,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
 const USER = 'Balansenergie-All-in.user.js', META = 'Balansenergie-All-in.meta.js', EXT = 'extension/chrome/', FX = 'extension/firefox/';
 const END = '// ==/UserScript==';
+const ZIPS = ['BE_dashboard_chrome.zip', 'BE_dashboard_firefox.zip'];
 const read = file => fs.readFileSync(file, 'utf8');
 const write = (file, text) => fs.writeFileSync(file, text);
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -111,31 +112,31 @@ function release(old, next, note) {
 
   const full = read(USER);
   write(META, full.slice(0, full.indexOf(END) + END.length) + '\n');
-  for (const ext of ['user.js', 'txt']) fs.copyFileSync(USER, 'Balansenergie-All-in-v' + next + '.' + ext);
   for (const file of ['tests/stable-release.cjs', 'tests/api-key-update.cjs'])
     write(file, read(file).replaceAll(old, next).replaceAll(old.replaceAll('.', '\\.'), next.replaceAll('.', '\\.')));
 
   const today = new Date(), months = ['januari', 'februari', 'maart', 'april', 'mei', 'juni', 'juli', 'augustus', 'september', 'oktober', 'november', 'december'];
   const date = today.getDate() + ' ' + months[today.getMonth()] + ' ' + today.getFullYear();
-  const o = old.replaceAll('.', '_'), n = next.replaceAll('.', '_');
-  write('README.md', read('README.md').replaceAll('versie ' + old + ' (stabiel)', 'versie ' + next + ' (stabiel)')
-    .replaceAll('BE_dashboard_' + o + '.zip', 'BE_dashboard_' + n + '.zip')
-    .replaceAll('BE_dashboard_' + o + '_firefox.zip', 'BE_dashboard_' + n + '_firefox.zip')
-    .replaceAll('Balansenergie-All-in-v' + old + '.txt', 'Balansenergie-All-in-v' + next + '.txt'));
+  // De README linkt naar de bijlagen van de nieuwste GitHub Release; alleen het versienummer verandert.
+  write('README.md', read('README.md').replaceAll('versie ' + old + ' (stabiel)', 'versie ' + next + ' (stabiel)'));
   const log = read('CHANGELOG.md'), head = '# Changelog\n\n';
   if (!log.startsWith(head)) fail('CHANGELOG.md begint niet met "# Changelog".');
   write('CHANGELOG.md', head + '## ' + next + ' — ' + date + '\n\n' + note + '\n\n' + log.slice(head.length));
 
   firefoxBuild();
   checkMirrors();
-  // web-ext schrijft de bestandsnaam in kleine letters; de downloadlinks verwachten BE_dashboard_<versie>.zip.
+  // De zips horen niet in de repo maar als bijlage bij de GitHub Release. De namen zijn vast (zonder versie),
+  // zodat de README-links naar releases/latest/download/ bij elke versie blijven werken.
+  // web-ext schrijft de bestandsnaam in kleine letters, vandaar het hernoemen.
   const built = 'web-ext-artifacts/be-dashboard.zip';
-  for (const [source, zip] of [[EXT.slice(0, -1), 'BE_dashboard_' + n + '.zip'], [FX.slice(0, -1), 'BE_dashboard_' + n + '_firefox.zip']]) {
+  fs.mkdirSync('dist', { recursive: true });
+  for (const [source, zip] of [[EXT.slice(0, -1), ZIPS[0]], [FX.slice(0, -1), ZIPS[1]]]) {
     execSync('npx --yes web-ext build --source-dir ' + source + ' --artifacts-dir web-ext-artifacts --filename be-dashboard.zip --overwrite-dest', { stdio: 'inherit' });
-    fs.rmSync(zip, { force: true });
-    fs.renameSync(built, zip);
+    fs.rmSync('dist/' + zip, { force: true });
+    fs.renameSync(built, 'dist/' + zip);
   }
   console.log('Klaar. Draai nu: node tests/stable-release.cjs');
+  console.log('Na de push: maak op GitHub de release v' + next + ' (tag op main) en voeg dist/' + ZIPS[0] + ' en dist/' + ZIPS[1] + ' toe als bijlage.');
 }
 
 const [command, ...rest] = process.argv.slice(2);

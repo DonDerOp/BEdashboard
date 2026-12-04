@@ -13,7 +13,7 @@
 - Never embed a real API key in source, releases, diagnostics, DOM events or exports.
   Userscripts recovery storage is local browser-origin storage; extension keys
   remain exclusively in the extension's private storage.
-- Keep current JS, TXT, metadata, extension and visible/exported version strings
+- Keep current JS, metadata, extension and visible/exported version strings
   synchronized. Earlier published release artifacts are immutable.
 
 ## Day-ahead pricing from 6.6
@@ -254,3 +254,17 @@
   (`BE-planning`); 7.4 works again as well. The own chart is a fallback for when the native canvas
   is missing; treat both states as possible. On that day the inferred "verwacht" block (33.06 kWh)
   equalled the plan Balans published later; one observation, not a guarantee.
+
+## Release files from 7.5 — GitHub Releases, not the repository
+
+- Decided by the maintainer on 4-12-2026: per-version files (`BE_dashboard_<v>.zip`,
+  `Balansenergie-All-in-v<v>.user.js/.txt`) and the historical Python build scripts and previews
+  are no longer kept in the tree. They remain in git history; tag `archief-releases-tm-7.5` marks
+  the last commit that contains them (versions 4.0.1 through 7.5). Do not rewrite history.
+- `Balansenergie-All-in.user.js` and `.meta.js` stay in the root of `main`: every installation
+  updates from those raw URLs.
+- `scripts/release.mjs` writes `dist/BE_dashboard_chrome.zip` and `dist/BE_dashboard_firefox.zip`
+  (fixed names, `dist/` is ignored). They are attached to a GitHub Release tagged `v<version>`;
+  the README links to `releases/latest/download/<name>`, so the names must not change.
+- Userscripts 6.3.2 and 6.6.3 are kept as `tests/fixtures/`: the key-migration test executes the
+  old script and the Actueel test compares old and new behaviour.
