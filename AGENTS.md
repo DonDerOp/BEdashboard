@@ -246,3 +246,11 @@
   from `forecast_api` for quarters that have not ended. These are labelled "verwacht", hatched lighter
   with a dashed border, get their own badge and are never summed with confirmed plans. They are an
   inference from Balans' forecast, not a confirmed purchase; do not present them as planned.
+- Verified live 4-12-2026 15:06: Balans restored the `soc-forecast-chart` canvas and `forecast_api`
+  again returns `soc_p10/p50/p90`, `day_ahead_plans` (including tomorrow's quarters) and
+  `battery_power_kw`, plus new fields (`initial_soc`, `forecast_mode`, `model_version`,
+  `battery_capacity_kwh`, `quality_flags`). The removal was observed from about 12:30 to 14:00 that
+  day. With the native chart present, 7.5 creates no chart of its own and follows SOC p50
+  (`BE-planning`); 7.4 works again as well. The own chart is a fallback for when the native canvas
+  is missing; treat both states as possible. On that day the inferred "verwacht" block (33.06 kWh)
+  equalled the plan Balans published later; one observation, not a guarantee.
