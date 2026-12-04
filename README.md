@@ -6,6 +6,14 @@ Financieel overzicht, aanvullende prijzen en een eigen SOC-berekening voor het B
 >
 > Had je de plugin al geïnstalleerd vanaf de oude repository en blijft hij op 7.4 staan? Installeer het userscript dan één keer opnieuw via de link hieronder. Naam, instellingen en bewaarde historie blijven behouden, en updates komen daarna weer vanzelf.
 
+## Onofficieel — gebruik op eigen risico
+
+- **Geen band met Balans Energie.** Balansenergie All-in is een hobbyproject van gebruikers. Het is niet gemaakt, goedgekeurd of ondersteund door Balans Energie en is daar op geen enkele manier aan gelieerd. De namen "Balans" en "Balansenergie" zijn van hun eigenaar en staan hier alleen om aan te geven voor welk dashboard de plugin bedoeld is.
+- **Geen garantie.** De plugin wordt geleverd zoals hij is. Balans Energie kan het dashboard op elk moment wijzigen, waardoor onderdelen kunnen uitvallen of verkeerde waarden kunnen tonen.
+- **Geen officiële cijfers en geen advies.** Alle bedragen, prognoses en vergelijkingen zijn berekeningen en ramingen. Ze zijn geen afrekening en geen financieel, fiscaal of juridisch advies. De gegevens en facturen van Balans Energie zijn leidend.
+- **Eigen risico.** Je gebruikt de plugin op eigen risico. De makers zijn niet aansprakelijk voor schade, kosten of gemiste opbrengsten door het gebruik ervan.
+- **Jouw gegevens.** De plugin draait in je eigen browser en stuurt niets naar de makers. Prijzen en marktgegevens haalt hij op bij Nord Pool, Tenergy en, met je eigen sleutel, TenneT.
+
 ## Installeren — versie 7.5 (stabiel)
 
 De makkelijkste manier is het userscript met Tampermonkey: dat werkt zichzelf daarna bij. Gebruik één variant tegelijk (userscript óf extensie).
