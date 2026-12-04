@@ -11,7 +11,7 @@ const previous=fs.readFileSync(root+'Balansenergie-All-in-v6.3.2.user.js','utf8'
 assert.match(meta,/^\/\/ @name\s+Balansenergie All-in$/m,'permanent version-independent name');
 assert.equal(meta.match(/^\/\/ @namespace\s+(.+)$/m)[1],previous.match(/^\/\/ @namespace\s+(.+)$/m)[1]);
 assert(!/BETA|v6\.0-beta/.test(meta));
-assert.match(meta,/@updateURL\s+https:\/\/raw\.githubusercontent\.com\/paqpaqpaq\/BEdashboard\/main\/Balansenergie-All-in\.meta\.js/);
+assert.match(meta,/@updateURL\s+https:\/\/raw\.githubusercontent\.com\/DonDerOp\/BEdashboard\/main\/Balansenergie-All-in\.meta\.js/);
 const bid=fs.readFileSync(root+'src/bid.js','utf8'),soc=fs.readFileSync(root+'src/coulomb-beta.js','utf8');
 assert(full.includes(bid));assert(full.includes(soc));
 const epex=fs.readFileSync(root+'src/epex.js','utf8');assert(full.includes(epex));

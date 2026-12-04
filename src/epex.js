@@ -228,7 +228,7 @@
       return i+(t-slots[i].t)/step;
     }
     function forecastSignature(c){
-      return JSON.stringify([data.forecastEnabled,data.btw,data.opslag,data.planPrice,data.forecastRows,c.$beEpexForecastPlans,
+      return JSON.stringify([data.forecastEnabled,data.btw,data.opslag,data.planPrice,data.forecastRows,c.$beEpexForecastPlans,c.$beExpectedPlans,
         forecastSlots(c).map(s=>[s.t,s.dt]),document.documentElement.getAttribute('data-be-dark'),document.documentElement.getAttribute('data-be-dark-style')]);
     }
     function requestForecast(c){
@@ -390,13 +390,14 @@
       ctx.save();
       ctx.font = '600 11px system-ui, sans-serif';
       for (const {block,center} of positions) {
-        const volume = volumeFormat.format(block.kwh) + ' kWh';
+        const volume = (block.expected ? '~ ' : '') + volumeFormat.format(block.kwh) + ' kWh';
         const sign = block.total > .005 ? '+' : block.total < -.005 ? '−' : '';
         const amount = block.total === null ? block.missing : sign + money.format(Math.abs(sign ? block.total : 0));
         let priceMode = '';
         if (block.total !== null) {
           priceMode = data.planPrice.allin ? (block.direction === 'import' ? 'All-in' : 'Incl. btw') : 'Excl. EB/btw';
         }
+        if (block.expected) priceMode = priceMode ? 'verwacht · ' + priceMode : 'verwacht';
         const width = Math.min(max - min, Math.ceil(Math.max(
           ctx.measureText(volume).width,
           ctx.measureText(amount + (priceMode ? '  ' + priceMode : '')).width
@@ -442,7 +443,11 @@
       if(!active){c.$beEpexPlanBlocks=[];c.data.datasets=c.data.datasets.filter(d=>!d.beEpexForecast);c.$beEpexForecastRows=[];c.$beEpexForecastSignature=forecastSignature(c);return;}
       if(!ds){ds={beEpexForecast:true,type:'line',yAxisID:'beEpex',parsing:false,pointRadius:0,pointHitRadius:6,fill:false,spanGaps:false,order:-30};c.data.datasets.push(ds);}
       const rows=[...new Map((data.forecastRows||[]).filter(r=>Number.isFinite(r.start)&&r.end-r.start===900000&&Number.isFinite(r.price)).map(r=>[r.start,r])).values()].sort((a,b)=>a.start-b.start);
-      c.$beEpexPlanBlocks = forecastPlanBlocks(c.$beEpexForecastPlans, rows, slots);
+      // 7.5: verwachte blokken (afgeleid uit de voorspelling van Balans) krijgen hetzelfde blokje als
+      // bevestigde inkoop, maar apart berekend en gemarkeerd, zodat ze nooit samen één bedrag vormen.
+      c.$beEpexPlanBlocks = forecastPlanBlocks(c.$beEpexForecastPlans, rows, slots)
+        .concat(forecastPlanBlocks(c.$beExpectedPlans, rows, slots).map(block => ({...block, expected:true})))
+        .sort((a,b) => a.start - b.start);
       const out=[],quoted=[];let end=null,lastValue=null;
       for(const r of rows){
         const from=Math.max(r.start,slots[0].t),to=Math.min(r.end,slots.at(-1).t+slots.at(-1).dt);

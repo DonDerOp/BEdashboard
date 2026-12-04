@@ -1,0 +1,77 @@
+{
+  "manifest_version": 3,
+  "name": "Balansenergie All-in",
+  "version": "7.4",
+  "description": "All-in dashboard met Financieel, Coulombtelling, BID-historie, TenneT-regelvermogen met eigen API-sleutel en kwartierdata en onbalansprijzen via Tenergy/TenneT.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://public.api.energyzero.nl/*",
+    "https://api.tennet.eu/*",
+    "https://api.acc.tennet.eu/*",
+    "https://dataportal-api.nordpoolgroup.com/*",
+    "https://services.tenergy.nl/*"
+  ],
+  "background": {
+    "scripts": [
+      "epex-background.js",
+      "afrr-background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://dashboard.balansenergie.nl/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://dashboard.balansenergie.nl/*"
+      ],
+      "js": [
+        "epex.js",
+        "tenergy.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://dashboard.balansenergie.nl/*"
+      ],
+      "js": [
+        "afrr-extension.js",
+        "afrr-market.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "epex-bridge.js"
+      ],
+      "matches": [
+        "https://dashboard.balansenergie.nl/*"
+      ]
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "balansenergie-all-in@donderop.github.io",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  }
+}

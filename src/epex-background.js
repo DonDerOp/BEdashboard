@@ -22,4 +22,5 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
   }catch(_){reply({error:true});}
 });
 
-importScripts('afrr-background.js');
+// Chrome/Edge laden dit als service worker; Firefox laadt beide bestanden via background.scripts.
+if(typeof importScripts==='function')importScripts('afrr-background.js');

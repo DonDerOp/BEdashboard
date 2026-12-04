@@ -198,3 +198,51 @@
 - Official settlement prices: production limit 25/day, 5/min, 1/s (shared with HA). At most one request per 6 h covering all open quarters (≤ 3 days); today's prices in practice appear the next day. Earlier estimates are kept as `berekend` / `tg`.
 - Tenergy: series lags 3 minutes; minute 0–2 belong to the previous quarter; estimate = minute 2 of the next quarter, fetched at most 3× per quarter (3:30, 8:30, 13:30).
 - Regulation state is drawn per closed quarter at the bottom of `be-tarief-chart` (bold = official, grey = 12 s, light = Tenergy table).
+
+## Version 7.5 — continuation in DonDerOp/BEdashboard, own forecast chart
+
+- The original author (paqpaqpaq) is no longer a Balans customer. Development continues in
+  `DonDerOp/BEdashboard`; `@updateURL`, `@downloadURL`, the update banner and README links point
+  there. Name and namespace (`paq.balansenergie`) are unchanged, so an existing installation is
+  replaced in place. Installations that still update from the old repository get no updates until
+  the script is reinstalled once from the new URL.
+- Never commit a customer/installation id, device id, login, name, address or e-mail address:
+  not in source, tests, fixtures, screenshots, commit messages or author fields. The installation
+  id always comes from the page URL at run time. Test data must be synthetic.
+- Verified live 4-12-2026: the Forecast page (`/customer/<id>/forecast/`) only has
+  `energy-forecast-chart`; Balans removed the `soc-forecast-chart` canvas, although its page script
+  still looks the canvas up once while loading. `forecast_api` returns, per quarter for today and
+  tomorrow, `usage_kwh`, `pv_production_kwh`, `pv_direct_kwh`, `pv_external_kwh`, `import_kwh` and
+  `export_kwh`; `soc_p10/p50/p90`, `day_ahead_plans` and `battery_power_kw` are gone.
+- `import_kwh` already contains the purchased day-ahead energy: quarters planned at 5,000 W showed
+  about 1.25 kWh more import than usage. The SOC forecast therefore uses the energy balance
+  PV − usage + import − export per quarter (`project`, basis `BE-energiebalans`), anchored at the
+  latest fresh Coulomb SOC and clamped per step at 5–100%. Both `import_kwh` and `export_kwh` must
+  be finite; otherwise the old PV/usage estimate applies. A native SOC p50 dataset, if Balans
+  restores one, still takes precedence (`projectNative`).
+- The plugin creates its own Chart.js chart with canvas id `soc-forecast-chart` below "Verbruik en
+  opwek", after DOMContentLoaded and only when no such canvas exists. Labels are the ISO quarter
+  timestamps of `forecast_api`, so `forecastGrid` validates absolute dates. The existing Coulomb,
+  EPEX, plan-badge and hover layers attach to it unchanged.
+- Planned quarters come from `/customer/current-prices/api/?start=<ms>&installation=<id>`
+  (`dayAheadPlans`: `start`, `end`, `direction`, `quantityW`; same shape as the removed
+  `day_ahead_plans`). That API only returns quarters up to now and rejects a window that starts in
+  the future (HTTP 400, "maximaal 27 uur"). Whether future plans ever appear there was not observed;
+  do not claim it. Plans seen during the session are kept in memory.
+- `day_ahead_import` was present again (not null) for planned import quarters on 4-12-2026.
+- Extension source lives in `extension/chrome/` with the Chrome/Edge manifest (`background.service_worker`
+  only: Chrome reports "'background.scripts' requires manifest version of 2 or lower" otherwise).
+  Firefox ≥ 128 has no MV3 service worker; `scripts/firefox-manifest.cjs` derives its manifest
+  (`background.scripts`, `browser_specific_settings.gecko`). `extension/firefox/` is generated from
+  `extension/chrome/` by `node scripts/release.mjs firefox` (never edit it by hand; a test compares
+  the two), and the release builds `BE_dashboard_<version>_firefox.zip` from it.
+  Verified 4-12-2026 as an unpacked extension in Chromium and as a temporary add-on in Firefox 161.
+  Signing through addons.mozilla.org has not been done.
+- `scripts/release.mjs` (Node) replaces the former external `release.py`; `sync-extension` applies
+  the uncommitted userscript diff to `extension/chrome/content.js` and lists hunks that exist only in the
+  userscript world. Check out with `core.autocrlf=false` (`.gitattributes` enforces `-text`).
+- Future planned quarters are no longer published. `expectedGrid` derives expected grid charging
+  (import at least 1 kW above usage − PV) and discharging (export at least 1 kW above the PV surplus)
+  from `forecast_api` for quarters that have not ended. These are labelled "verwacht", hatched lighter
+  with a dashed border, get their own badge and are never summed with confirmed plans. They are an
+  inference from Balans' forecast, not a confirmed purchase; do not present them as planned.
