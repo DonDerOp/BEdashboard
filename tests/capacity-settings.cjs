@@ -23,6 +23,6 @@ module.exports=(async()=>{
  const calls=[];box.fetch=async url=>{calls.push(String(url));return {ok:true,json:async()=>String(url).includes('current-history')?{rows:[{t:now-60000,s:50,bo:1000},{t:now,s:50,bo:1000}]}:{battery_capacity_kwh:999,items:[]}};};
  await api.poll();near(api.settings().capacity,50.5);assert(calls.every(u=>!u.includes('/account')));
  api.set({cfg:{}});await api.poll();assert.equal(model.resolve(api.get().cfg),null);assert.equal(api.get().result,null);assert.equal(api.get().record.rows.length,2);assert.match(api.display().state,/Kies de rekencapaciteit/);
- assert(!source.includes('payload.battery_capacity_kwh'));new vm.Script(fs.readFileSync(root+'../Balansenergie-All-in-v6.0-beta.user.js','utf8'));
+ assert(!source.includes('payload.battery_capacity_kwh'));
  console.log('PASS capacity: legacy 50.3 preserved, kWh/FCC modes, Ah from measured voltage profile and persisted 330 Ah cap, live preview not auto-applied, save/failure/validation, no account/forecast/default adoption, unconfigured history retained safely.');
 })();

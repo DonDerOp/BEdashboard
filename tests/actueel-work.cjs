@@ -1,6 +1,6 @@
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 const root=__dirname+'/../',source=fs.readFileSync(root+'src/dashboard.js','utf8');
-const before=fs.readFileSync(root+'Balansenergie-All-in-v6.6.3.user.js','utf8');
+const before=fs.readFileSync(root+'tests/fixtures/Balansenergie-All-in-v6.6.3.user.js','utf8');
 function fn(text,name){const a=text.indexOf('  function '+name+'(');assert(a>=0,name);const b=text.indexOf('\n  function ',a+5);return text.slice(a,b);}
 function context(text){const c={BTW:1.21,OPSLAG:.02,actueelAan:true,actueelAllin:(v,e)=>e?v*1.21-.02+.11085:v*1.21+.02+.11085};vm.createContext(c);vm.runInContext(fn(text,'actueelProjectieBereken'),c);return c;}
 const old=context(before),fresh=context(source),start=Date.parse('2026-11-05T00:00:00Z'),Q=900000;

@@ -19,5 +19,5 @@ for(const [data,r] of [[rows,low],[upper,high]])for(const k of [2,3,4,6,12,13,14
 }
 let input=0,output=0;for(let i=1;i<rows.length;i++){const e=core.energy(rows[i-1][2],rows[i][2],60000);input+=e.input;output+=e.output;}near(low.input,input);near(low.output,output);near(high.input,output);near(high.output,input);
 const full=core.calculate([[T,50,-1000],[T+1800000,null,-1000],[T+3600000,50,-1000]],{capacity:10});near(full.input,1);near(full.points.at(-1).soc,60);assert(full.uncertain);
-new vm.Script(fs.readFileSync(root+'../Balansenergie-All-in-v6.0-beta.user.js','utf8'));
+
 console.log('PASS 6.1.1: mirrored low/high extrema, release on energy reversal, no return crossing anchors, cycle kWh exactly explain SOC, archive counts retained, manual anchors, trimming/reload preserve reference time and counters.');

@@ -41,4 +41,4 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
  chart={update(){updated++;}};retry();assert.equal(updated,2);listeners['be-epex-data'].at(-1)();assert.equal(updated,3);
  console.log('PASS EPEX: mount succeeds with no D global; late Chart.js and replaced chart attach without navigation or redundant updates.');
 }
-new vm.Script(fs.readFileSync(root+'../Balansenergie-All-in-v6.0-beta.user.js','utf8'));
+

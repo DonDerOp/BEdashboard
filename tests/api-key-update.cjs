@@ -1,6 +1,6 @@
 // Legacy GM storage migrates once; a new filename recovers the same connection.
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),root=__dirname+'/../';
-const old=fs.readFileSync(root+'Balansenergie-All-in-v6.3.2.user.js','utf8');
+const old=fs.readFileSync(root+'tests/fixtures/Balansenergie-All-in-v6.3.2.user.js','utf8');
 const update=fs.readFileSync(root+'Balansenergie-All-in.user.js','utf8');
 assert.match(update,/^\/\/ @name\s+Balansenergie All-in$/m);
 assert.match(update,/@version\s+7\.5\n/);
