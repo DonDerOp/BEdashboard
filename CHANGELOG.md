@@ -1,5 +1,15 @@
 # Changelog
 
+## 7.6 — 9 december 2026
+
+- Nieuw (bèta): paneel "Met of zonder accu" in Financieel. Wat hetzelfde huis met dezelfde zonnepanelen zonder accu had gekost op een vast en op een dynamisch contract, naast de kosten met accu: drie kolommen over dezelfde dagen, een grafiek, de opbouw van de bedragen, een tabel per dag, de berekening per kwartier (kWh × prijs) en een CSV. Tarieven en het verliesmodel van omvormer en accu stel je in bij "Tarieven en verliezen".
+- Nieuw (bèta): bij "Resultaat vandaag" op Actueel staat of de accu vandaag tot nu toe goedkoper of duurder is dan zonder accu. De bedragen staan in de popup, de opbouw onder "Details en uitleg". Uit te zetten bij "Tarieven en verliezen".
+- De vergelijking is bèta: op één installatie gecontroleerd, en de uitkomst hangt af van aannames over tarieven en verliezen.
+- Geplande inkoop: in een kwartier met ingeplande dynamische inkoop telt de afname tot het plan tegen de dynamische prijs. Wat erboven komt, telt tegen de aFRR-prijs als er in dat kwartier ook aFRR-afname was, en anders tegen de onbalansprijs. Die kwartieren zijn gearceerd in de vermogensgrafiek en staan uitgesplitst in de popup en de tooltips. Hoe Balans zo'n kwartier zelf afrekent is niet bekend.
+- Onmogelijke onbalansprijzen tellen niet meer mee. Op 7 december gaf Tenergy tijdelijk verkeerde waardes door; een prijs boven de Europese prijsgrens van € 15 per kWh (kaal) wordt nu genegeerd, en tot de echte prijs er is geldt de laatste bruikbare prijs van een eerder kwartier. De tooltip van de tariefgrafiek meldt dat.
+- De popup van "Resultaat vandaag" is opnieuw ingedeeld, met alle bedragen in één kolom.
+- Day-ahead-prijzen van eerdere dagen komen van EnergyZero (`public.api.energyzero.nl`).
+
 ## 7.5 — 4 december 2026
 
 - De SOC-grafiek op Voorspelling valt niet meer weg. Balans Energie had hem op 4 december een paar uur uit het dashboard gehaald; ontbreekt hij, dan bouwt All-in hem zelf op met de Coulombtelling, een SOC-prognose en de EPEX-lijn. Staat de grafiek van Balans er, dan gebruikt All-in die zoals voorheen.

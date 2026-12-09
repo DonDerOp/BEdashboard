@@ -9,6 +9,17 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
         .then(async r=>reply({status:r.status,text:r.status===200?await r.text():''})).catch(()=>reply({error:true}));
       return true;
     }
+    // 7.6: EnergyZero voor day-ahead-prijzen van eerdere dagen; alleen deze ene vraagvorm.
+    if(new URL(sender.url).origin==='https://dashboard.balansenergie.nl' &&
+       url.origin==='https://public.api.energyzero.nl' && url.pathname==='/v1/prices' &&
+       [...url.searchParams.keys()].sort().join()==='date,energy_type,interval' &&
+       /^\d{2}-\d{2}-\d{4}$/.test(url.searchParams.get('date')||'') &&
+       url.searchParams.get('interval')==='INTERVAL_QUARTER' &&
+       url.searchParams.get('energy_type')==='ENERGY_TYPE_ELECTRICITY'){
+      fetch(url.href,{credentials:'omit',redirect:'error',signal:AbortSignal.timeout(20000)})
+        .then(async r=>reply({status:r.status,text:r.status===200?await r.text():''})).catch(()=>reply({error:true}));
+      return true;
+    }
     if(new URL(sender.url).origin!=='https://dashboard.balansenergie.nl' ||
        url.origin!=='https://dataportal-api.nordpoolgroup.com' ||
        url.pathname!=='/api/DayAheadPrices' ||

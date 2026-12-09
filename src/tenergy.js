@@ -34,6 +34,9 @@
     return m;
   }
   const ACTIVATIE = 'be_onbalans_tenergy_act_v1', MIN_DEKKING = 10;
+  // 7.6: boven de Europese technische prijsgrens voor balanceringsenergie (±15.000 €/MWh, hier in €/kWh;
+  // zie BETenergy in het paginadeel) bestaat geen prijs. Zo'n waarde is een storing bij de bron.
+  const GRENS = 15, onzin = r => !!r && [r.ki, r.ke].some(x => Number.isFinite(x) && Math.abs(x) > GRENS);
   // Minuutactivatie uit de tabel (laatste 30 min): [opregelen, afregelen, nood op, nood af] in MW.
   function leesActivatie(html, nu) {
     let act;
@@ -72,9 +75,17 @@
   // Schatting per kwartier: minuut 3 t/m 14 van het kwartier en minuut 0-2 van het volgende horen
   // bij dit kwartier. Eindschatting = minuut 2 van het volgende kwartier.
   function kwartierPrijs(q, afnemen, invoeden, act, nu) {
-    let laatste = null;
-    for (let m = 3; m <= 17; m++) { const t = q + m * MINUUT; if (t <= nu && afnemen.has(t) && invoeden.has(t)) laatste = t; }
+    let laatste = null, bruikbaar = null;
+    for (let m = 3; m <= 17; m++) {
+      const t = q + m * MINUUT;
+      if (!(t <= nu && afnemen.has(t) && invoeden.has(t))) continue;
+      laatste = t;
+      if (!onzin({ ki: afnemen.get(t) / 1000, ke: invoeden.get(t) / 1000 })) bruikbaar = t;
+    }
     if (laatste === null) return null;
+    // 7.6: is de laatste minuut onmogelijk, dan telt de laatste bruikbare minuut van dit kwartier, als voorlopige
+    // prijs. Zonder bruikbare minuut blijft de onmogelijke waarde staan; verwerk en het paginadeel herkennen die.
+    if (bruikbaar !== null) laatste = bruikbaar;
     const klaar = laatste === q + 17 * MINUUT;
     return { ki: afnemen.get(laatste) / 1000, ke: invoeden.get(laatste) / 1000, minuut: laatste, klaar,
       rs: tabelToestand(q, act), regel: klaar ? 'minuut 2 volgend kwartier' : 'laatste minuut (voorlopig)' };
@@ -92,7 +103,11 @@
       const r = kwartierPrijs(q, afnemen, invoeden, act, nu);
       if (!r) continue;
       const klaar = r.klaar;
-      const oud = kwartieren[q];
+      // Een onmogelijke prijs in de cache telt als afwezig, en een onmogelijke nieuwe prijs vervangt geen
+      // bruikbare. Staat er niets bruikbaars, dan wordt hij wel bewaard: het paginadeel herkent hem en neemt
+      // tijdelijk de prijs van het vorige kwartier.
+      const oud = onzin(kwartieren[q]) ? null : kwartieren[q];
+      if (oud && onzin(r)) continue;
       if (oud && /^tennet/.test(oud.bron || '')) continue; // TenneT (officieel of 12 s) gaat voor.
       if (oud && oud.klaar && !klaar) continue; // Afgesloten waarde niet terug naar voorlopig.
       // Een eerder bepaalde regeltoestand niet weggooien als de activatie inmiddels uit de tabel is.

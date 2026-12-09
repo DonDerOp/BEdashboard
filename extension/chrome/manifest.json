@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Balansenergie All-in",
-  "version": "7.5",
+  "version": "7.6",
   "description": "All-in dashboard met Financieel, Coulombtelling, BID-historie, TenneT-regelvermogen met eigen API-sleutel en kwartierdata en onbalansprijzen via Tenergy/TenneT.",
   "permissions": [
     "activeTab",

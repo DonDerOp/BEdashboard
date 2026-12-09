@@ -5,17 +5,25 @@
   var TTL=30*60*1000,QUARTER=900000,PREFIX='be_current_tariffs_v1:',memory=new Map(),expires=new Map(),timer;
   var fields=['onbalans_import','onbalans_export'],PRICE_MODEL=2;
   function planningContext(payload){
-    var plans=payload&&payload.dayAheadPlans,windows=payload&&payload.dayAheadUnavailableWindows,planned=new Set(),exported=new Set();
+    var plans=payload&&payload.dayAheadPlans,windows=payload&&payload.dayAheadUnavailableWindows,planned=new Set(),exported=new Set(),watt=new Map();
     (Array.isArray(plans)?plans:[]).forEach(function(p){
       if(!p||!Number.isFinite(p.start)||p.start%QUARTER!==0||p.end!==p.start+QUARTER)return;
-      if(p.direction==='import')planned.add(p.start);
+      if(p.direction==='import'){planned.add(p.start);if(Number.isFinite(p.quantityW)&&p.quantityW!==0)watt.set(p.start,Math.abs(p.quantityW));}
       if(p.direction==='export')exported.add(p.start);
     });
-    return {authoritative:Array.isArray(plans)||Array.isArray(windows),planned:planned,exported:exported,
+    return {authoritative:Array.isArray(plans)||Array.isArray(windows),planned:planned,exported:exported,watt:watt,
       unknown:(Array.isArray(windows)?windows:[]).filter(function(w){return Array.isArray(w)&&Number.isFinite(w[0])&&Number.isFinite(w[1])&&w[1]>w[0];})};
   }
   function unknownPlanning(context,start){
     return context.unknown.some(function(w){return start>=w[0]&&start<w[1];});
+  }
+  // 7.6: the planned power (dayAheadPlans.quantityW) travels with the quarter as dayAheadW. A response that no
+  // longer lists the plan keeps the value seen earlier; a quarter that is not planned carries none.
+  function withPlanning(p,state,dayAheadExport,context){
+    var w=context.watt.has(p.start)?context.watt.get(p.start):p.dayAheadW;
+    var row=Object.assign({},p,{dayAheadState:state,dayAheadExport:dayAheadExport,priceModel:PRICE_MODEL});
+    if(state==='planned'&&Number.isFinite(w)&&w>0)row.dayAheadW=w;else delete row.dayAheadW;
+    return row;
   }
   // Store the planning decision alongside each quote. A day-ahead price may
   // exist outside a planned quarter, so its presence alone never selects it.
@@ -31,7 +39,7 @@
         :['planned','unavailable','none'].includes(p.dayAheadState)?p.dayAheadState:
           Object.keys(p.values||{}).some(function(key){return key.indexOf('day_ahead_')===0;})?'unavailable':'none';
       var dayAheadExport=context.authoritative?context.exported.has(p.start):p.dayAheadExport===true;
-      return Object.assign({},p,{dayAheadState:state,dayAheadExport:dayAheadExport,priceModel:PRICE_MODEL});
+      return withPlanning(p,state,dayAheadExport,context);
     });
   }
   // A partial response can omit old price rows. Its explicit plans/windows still
@@ -43,8 +51,8 @@
       var unknown=unknownPlanning(context,p.start);
       var state=context.planned.has(p.start)?'planned':unknown?'unavailable':p.dayAheadState;
       var dayAheadExport=context.exported.has(p.start)||(!unknown&&p.dayAheadExport===true);
-      return state===p.dayAheadState&&dayAheadExport===p.dayAheadExport?p:
-        Object.assign({},p,{dayAheadState:state,dayAheadExport:dayAheadExport,priceModel:PRICE_MODEL});
+      var next=withPlanning(p,state,dayAheadExport,context);
+      return state===p.dayAheadState&&dayAheadExport===p.dayAheadExport&&next.dayAheadW===p.dayAheadW?p:next;
     });
   }
   function importMarket(p,afrr){

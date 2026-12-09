@@ -206,5 +206,45 @@ const GM_xmlhttpRequest = opts => {
     if(e.key===KEY){enabled=e.newValue==='aan';publish();refresh();}
     if(e.key==='be_cfg_actueel_allin'||e.key===FINANCE_SETTINGS||e.key===null)publish();
   });
-  mount();mountForecast();setInterval(()=>{refresh();refreshForecast();},60000);
+  // 7.6: day-ahead-prijzen van eerdere dagen, op verzoek van Financieel (vergelijking zonder accu).
+  // De pagina zet datums in be_epex_historie_vraag_v1. Bron is EnergyZero: Nord Pool weigert dagen ouder dan
+  // ongeveer twee maanden (401, gezien 5-12-2026), EnergyZero gaf dagen uit 2025 en voor 20-11-2026 exact dezelfde
+  // kwartierprijzen als Nord Pool. Eén verzoek levert drie dagen; elke volledige dag wordt als
+  // {t: start, p: prijzen in 0,001 cent per kWh} bewaard in be_epex_historie_v1. Een dag zonder bruikbare prijzen
+  // krijgt {leeg: tijdstip} en komt na zes uur terug (na een mislukt verzoek al na twintig minuten: het tijdstip
+  // wordt dan 5 uur en 40 minuten terug gezet). Na drie mislukkingen op rij wacht alles een half uur
+  // (be_epex_historie_wacht_v1); als bewaren niet lukt, stopt het ophalen tot de pagina opnieuw is geladen.
+  const HISTORY_ASK='be_epex_historie_vraag_v1',HISTORY='be_epex_historie_v1',HISTORY_WAIT='be_epex_historie_wacht_v1';let historyBusy=false,historyBroken=false;
+  const historyDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Amsterdam',year:'numeric',month:'2-digit',day:'2-digit'});
+  function energyZeroUrl(date){const p=date.split('-');return 'https://public.api.energyzero.nl/v1/prices?date='+p[2]+'-'+p[1]+'-'+p[0]+'&interval=INTERVAL_QUARTER&energy_type=ENERGY_TYPE_ELECTRICITY';}
+  async function refreshHistory(){
+    if(historyBusy||historyBroken||document.hidden||Date.now()<Number(read(HISTORY_WAIT)||0))return;
+    const stored=()=>{try{const o=JSON.parse(read(HISTORY));return o&&typeof o==='object'?o:{};}catch(_){return {};}};
+    const wanted=store=>{let ask=[];try{ask=JSON.parse(read(HISTORY_ASK))||[];}catch(_){}
+      return Array.isArray(ask)?ask.filter(d=>/^\d{4}-\d{2}-\d{2}$/.test(d)&&!(store[d]&&(store[d].p||Date.now()-store[d].leeg<21600000))):[];};
+    if(!wanted(stored()).length)return;
+    historyBusy=true;let failed=0;
+    try{
+      for(;;){
+        const store=stored(),date=wanted(store)[0];
+        if(!date||document.hidden)break;
+        const found={};let mislukt=false;
+        try{
+          const days={};
+          normalise(await request(energyZeroUrl(date))).forEach(r=>{const k=historyDay.format(new Date(r.start));(days[k]||(days[k]=[])).push(r);});
+          Object.keys(days).forEach(k=>{const day=days[k];if(day.length>=92&&day.length<=100&&day.every((r,i)=>!i||r.start===day[i-1].end))found[k]={t:day[0].start,p:day.map(r=>Math.round(r.price*1e5))};});
+        }catch(_){mislukt=true;}
+        // Een mislukt verzoek (netwerk, time-out, foutcode) is geen lege dag: die komt na twintig minuten terug.
+        if(found[date])failed=0;else{failed++;found[date]={leeg:Date.now()-(mislukt?20400000:0)};}
+        Object.keys(found).forEach(k=>{if(k===date||!(store[k]&&store[k].p))store[k]=found[k];});
+        const text=JSON.stringify(store);save(HISTORY,text);
+        if(read(HISTORY)!==text){historyBroken=true;break;}
+        document.dispatchEvent(new Event('be-epex-historie'));
+        if(failed>=3){save(HISTORY_WAIT,String(Date.now()+1800000));break;}
+        await new Promise(r=>setTimeout(r,1500));
+      }
+    }finally{historyBusy=false;}
+  }
+  document.addEventListener('be-epex-historie-vraag',refreshHistory);
+  mount();mountForecast();refreshHistory();setInterval(()=>{refresh();refreshForecast();refreshHistory();},60000);
 })();

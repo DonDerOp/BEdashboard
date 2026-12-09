@@ -16,7 +16,7 @@ Financieel overzicht, aanvullende prijzen en een eigen SOC-berekening voor het B
 - **Eigen risico.** Je gebruikt de plugin op eigen risico. De makers zijn niet aansprakelijk voor schade, kosten of gemiste opbrengsten door het gebruik ervan.
 - **Jouw gegevens.** De plugin draait in je eigen browser en stuurt niets naar de makers. Prijzen en marktgegevens haalt hij op bij Nord Pool, EnergyZero, Tenergy en, met je eigen sleutel, TenneT. Het userscript kijkt daarnaast op GitHub of er een nieuwe versie is.
 
-## Installeren — versie 7.5 (stabiel)
+## Installeren — versie 7.6 (stabiel)
 
 De makkelijkste manier is het userscript met Tampermonkey: dat werkt zichzelf daarna bij. Gebruik één variant tegelijk (userscript óf extensie).
 
@@ -27,13 +27,13 @@ De makkelijkste manier is het userscript met Tampermonkey: dat werkt zichzelf da
    - Open `chrome://extensions` (Edge: `edge://extensions`) → **Tampermonkey** → **Details** → zet **Gebruikersscripts toestaan** aan.
    - Staat die schakelaar er niet? Zet dan op dezelfde pagina **Ontwikkelaarsmodus** aan.
 3. Klik op **[Userscript installeren](https://raw.githubusercontent.com/DonDerOp/BEdashboard/main/Balansenergie-All-in.user.js)** en daarna op **Installeren**.
-4. Open het Balans-dashboard. Vraagt Tampermonkey of het script `services.tenergy.nl` of `dataportal-api.nordpoolgroup.com` mag benaderen, kies dan **Altijd toestaan** (domein).
+4. Open het Balans-dashboard. Vraagt Tampermonkey of het script `services.tenergy.nl`, `dataportal-api.nordpoolgroup.com` of `public.api.energyzero.nl` mag benaderen, kies dan **Altijd toestaan** (domein).
 
 ### Firefox met Tampermonkey
 
 1. Installeer Tampermonkey via [addons.mozilla.org](https://addons.mozilla.org/firefox/addon/tampermonkey/).
 2. Klik op **[Userscript installeren](https://raw.githubusercontent.com/DonDerOp/BEdashboard/main/Balansenergie-All-in.user.js)** en daarna op **Installeren**.
-3. Open het Balans-dashboard en kies **Altijd toestaan** (domein) bij de vragen over `services.tenergy.nl` en `dataportal-api.nordpoolgroup.com`.
+3. Open het Balans-dashboard en kies **Altijd toestaan** (domein) bij de vragen over `services.tenergy.nl`, `dataportal-api.nordpoolgroup.com` en `public.api.energyzero.nl`.
 
 ### Safari
 
@@ -78,6 +78,17 @@ Balans levert sinds 18 november geen volledige onbalansprijzen meer. Versie 6.8 
 **Controleren:** typ in de browserconsole op het dashboard `BETenergy.status()`. Bij `kwartieren` hoort een getal boven 0 te staan en bij `fout` niets.
 
 Je eigen BIDs zijn alleen nog live te zien, in de eerste minuten van een kwartier en met het dashboard open; achteraf ophalen kan niet meer.
+
+## Nieuw in 7.6: met of zonder accu (bèta)
+
+Financieel heeft een nieuw paneel **Met of zonder accu**. Het laat zien wat hetzelfde huis met dezelfde zonnepanelen zonder accu had gekost, op een vast en op een dynamisch contract, naast wat je met de accu betaalde. Op Actueel staat bij **Resultaat vandaag** hetzelfde oordeel voor vandaag tot nu toe.
+
+Dit zijn de eerste echt nieuwe functies sinds de overname van paqpaqpaq. Feedback is welkom: in het Balans Energie-topic op Tweakers, of op GitHub via [Issues](https://github.com/DonDerOp/BEdashboard/issues) of [Discussions](https://github.com/DonDerOp/BEdashboard/discussions) als je een reactie wilt.
+
+- **Bèta.** De vergelijking is nieuw en op één installatie gecontroleerd. De uitkomst hangt af van aannames: het verlies van omvormer en accu en de tarieven van het vaste en het dynamische contract. Zie hem als indicatie en meld wat niet klopt via [Issues](https://github.com/DonDerOp/BEdashboard/issues).
+- **Instellen.** Onder **Tarieven en verliezen** in het paneel staan de tarieven, het verliesmodel en de keuze of al je verbruik en panelen via de omvormer lopen. Daar zet je ook de dagstand op Actueel uit.
+- **Kwartierdata.** De berekening gebruikt kwartierdata van Balans. De laatste week haalt de plugin zelf op; oudere dagen komen erbij met de knop **Kwartierdata ophalen** onderaan het paneel.
+- **Narekenen.** Onder **Per kwartier** staat voor een gekozen dag het verbruik, de opwek en de day-ahead-prijs per kwartier, met de formule eronder. De day-ahead-prijzen van eerdere dagen komen van EnergyZero.
 
 ## Wat verandert er van 5 naar 6?
 

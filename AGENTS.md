@@ -23,6 +23,9 @@
   in the source archive, reload cache and provisional calculation.
 - Use `day_ahead_import` or, with aFRR import, `day_ahead_afrr_import` exactly
   as provided. The mixed price is indicative; do not invent a weighted price.
+  From 7.6 a mixed quarter whose planned power is known is split by measured volume
+  instead (maintainer's request, 8-12-2026; see "Planned quarters" under 7.6). This rule
+  still applies to a mixed quarter without a known plan.
 - Unknown planning or a missing planned price must not fall back to imbalance,
   an old market observation or a price carried from another quarter. Export
   remains independent; unavailable values stay null, including in the graph.
@@ -268,3 +271,241 @@
   the README links to `releases/latest/download/<name>`, so the names must not change.
 - Userscripts 6.3.2 and 6.6.3 are kept as `tests/fixtures/`: the key-migration test executes the
   old script and the Actueel test compares old and new behaviour.
+
+## Version 7.6 — "Met of zonder accu" in Financieel and the day status on Actueel
+
+The comparison shipped as a beta (maintainer's decision, 9-12-2026): the label "bèta" is in the panel title and intro
+(`za-beta`), the Actueel bar ("Accu vandaag (bèta)") and popup header, the dialog "Tarieven en verliezen", the settings
+heading, the README and the CHANGELOG. Remove all of them together when it leaves beta.
+
+The comparison answers one question: what would the same house with the same panels have cost without the battery, on a
+fixed and on a dynamic contract? It appears in two places:
+
+- Financieel, panel "Met of zonder accu": three columns (with battery, without battery fixed, without battery dynamic)
+  over exactly the same days, a cumulative chart, the breakdown per column, a per-day table and a CSV.
+- Actueel, bar "Resultaat vandaag": a verdict in words for today so far, with the amounts in the popup and the
+  build-up under "Details en uitleg".
+
+### Data, observed live on one installation (5 to 7-12-2026; treat as that, not as a guarantee)
+
+- `results-v2-api` with `interval=day` returns `day_detail.intervals` (96 quarters) with `grid_import_kwh`,
+  `grid_export_kwh`, `load_kwh`, `battery_charged_kwh`, `battery_discharged_kwh`, `solar_direct_kwh`,
+  `solar_estimated_kwh` and `market_breakdown`. A day Balans has not processed yet has `series: []` and
+  `day_detail: null`; yesterday was still unprocessed at 23:00. `market_breakdown` only prices what the battery traded;
+  it is not a day-ahead price per quarter.
+- The day field `pv_estimated_kwh` equals the sum of the quarter field `solar_estimated_kwh` (21 of 21 days). It is
+  not total PV production: `solar_direct_kwh` was 3.2 times higher in November and 1.5 times in June. Its exact
+  definition is unknown. The 7.0 saldering rule (renewable export = min(export, `pv_estimated_kwh`)) was left unchanged.
+- Grid import and export per quarter are exact to the Wh. Battery, load and PV come from inverter counters: 0.1 kWh
+  steps, and about 5 to 7 minutes behind the grid meter. During a 10 kW discharge block the battery quarter values
+  were 0.6 to 1.0 kWh off against the grid quarters; sums over four quarters matched. Load, PV and battery share the
+  same lag, so load − PV per quarter is consistent; grid − battery per quarter is not (5.5 kWh/day of phantom export).
+- `solar_direct_kwh` is rounded to 0.1 kWh per quarter: 2.5 kWh on a day where `history_api` gave 2.587, and 13 kWh
+  short over 4-11 to 4-12-2026. `history_api?interval=month` gives the exact daily PV (one request per month); the
+  difference is spread over the quarters in proportion to the rounded PV. Load, grid and battery day totals are the
+  same in both sources.
+- `current-history/api` returns raw samples for the last 25 hours only: `rows` with `t`, `po` (grid W, positive =
+  import), `bo` (battery W, positive = discharge, DC side), `l` (load W), `p` (PV on the inverter W, DC), `g` (PV
+  elsewhere in the house) and `s` (SoC), median spacing 17 s; `priceSamples` has grid power about every 9 s.
+- `load_kwh` excludes inverter and battery losses. Energy balance over 63 days (1-10 to 4-12-2026): inverter-level
+  residual (grid − battery − (load − PV)) 4.74 kWh/day; November alone 1.26 kWh/day plus 5.6% of (charge + discharge).
+  Raw samples with the battery idle: about 70 W. Discharge/charge ratio at the battery terminals 0.967 (October 0.989,
+  November 0.94: the difference is what was in the battery at the month ends). The reported SoC is unreliable.
+- Reference from outside (not measured here): a lab test of a SUN-12K-SG04LP3-EU gave 72 to 77 W no-load
+  (akkudoktor.net, 3-4-2025); owners report 80 to 135 W. Deye's manual defines the load reading as connected loads
+  only.
+
+### Calculation (`beOvMethode`)
+
+- `omvormer` (settings `meting: 'omvormer'`, `verlies: 'meting'`): house without battery per quarter = load − PV ×
+  `pvEff`. Only right when the whole house and all panels run through the inverter.
+- `model` (`meting: 'omvormer'`, `verlies: 'model'`; the default, chosen by the maintainer on 7-12-2026): per day
+  grid − battery − loss model, spread over the quarters like load − PV. Same day totals as `net`.
+- `net` (`meting: 'net'`): grid − battery − loss model per hour, for installations where panels or consumers bypass the
+  inverter. Per hour because of the lag above.
+- Loss model: `idleW` (default 75 W) plus `rte`, the AC round trip excluding idle (default 85%). The battery counters
+  are DC at the terminals and the battery itself returns about 96.5% (`BE_ZA_RHO`), so the one-way conversion is
+  e = √(rte / 0.965). `pvEff` (default 97%) is what an ordinary PV inverter would have delivered from the DC PV counter.
+- A day whose measured inverter loss lies outside −1 kWh − 2% of throughput and 6 kWh/day + 15% of throughput is left
+  out in `omvormer` and `model` and reported (one of 63 days had 31 kWh). Many such days, or a clearly negative or
+  excessive total, raises the warning that house and panels are probably not all on the inverter.
+- Every column covers the same days (those with usable quarter data before today, whether or not their price is in
+  yet) and is always incl. energy tax and VAT. The dynamic column appears only when every day in `prijsDagen` has a
+  price: the selected days and, before 2027, the other days of the same contract year, because they share the netting.
+  Financieel requests prices for exactly those days. The other loss assumption (`model` next to
+  `omvormer` and the reverse) is computed over the same days and shown as a second outcome.
+- Import and export of the house are kept separate per quarter. A real meter separates them per moment, so this is a
+  lower bound for both; until 2027 that hardly matters, after that each missed kWh is worth the difference between the
+  import and the export price.
+
+### Tariffs (looked up 6 and 7-12-2026; the fixed contract was checked by a second reader, the dynamic one was not; all adjustable)
+
+- Fixed = Vattenfall one-year fixed: € 0.3140/kWh incl. VAT and the 2027 energy tax (bare € 0.2075 incl. VAT, € 0.1715
+  excl.), standing charge € 8.99/month. From 1-1-2027: feed-in compensation € 0.0858/kWh without VAT (exactly the legal
+  minimum of 50% of the bare rate excl. VAT, art. 2.34 Energiewet until 2030) and feed-in costs € 0.0453 per exported
+  kWh incl. VAT on all export. Until 2027: netting per statement period, compensation only for the non-netted surplus,
+  and a fixed scale by total export including the netted part (from 1-5-2026 for example € 262 for 2,000–2,250 kWh),
+  entered here as about € 0.123/kWh. Sources: Vattenfall Productvoorwaarden Stroom 6124_010 art. 1.2, "Vaste
+  terugleverkosten vanaf 1 mei 2026" (18145), gaslicht.com, energievergelijk.nl, keuze.nl. The offer changes almost
+  daily.
+- The setting is the rate as an offer states it (`tarief`) plus the tax year inside it (`tariefJaar`, or `kaal`); the
+  bare rate is derived and each calendar year gets its own energy tax (a day in 2026 costs about € 0.318).
+- Energy tax excl. VAT: 2026 € 0.09161, 2027 € 0.08802 (law of December 2024 plus indexation; the regulation that
+  fixes it is published at the end of December).
+- The house without battery always nets 100% until 2027 (`beOvZonderInstellingen`): the saldering settings in
+  Financieel describe the Balans contract and only affect the with-battery column.
+- A year without its own value takes the built-in default of that year, else the last earlier year (`beOvCmpJaar`);
+  an empty 2027 therefore never inherits the 2026 amounts, which belong to netting. Only a year before the first known
+  one takes the earliest later year: 2025 is calculated with the 2026 amounts (not looked up for 2025). The dialog lists
+  2026, 2027, this year and the next, every year that has a stored value and the first year of the contract.
+- Before 2027 the dynamic column gives VAT on the price only for the netted share of the export of a contract year; the
+  surplus counts without VAT, like the compensation on the fixed contract. This follows from the netting rules; what
+  Frank Energie pays for a surplus was not looked up.
+- Dynamic = Frank Energie: day-ahead price × 1.21 + surcharge + energy tax; the surcharge is also received on export
+  (`dynFeeTerug: 'bij'`). "Per hour" only replaces each quarter price by the mean of its clock hour.
+  Looked up 7-12-2026, not checked by a second reader (that check ran into a usage limit): surcharge € 0.01815/kWh incl.
+  VAT, published as € 0.0182; on export it is added only on the contract variant with "Slim Terugleveren" consent,
+  otherwise a fee is deducted (`'af'`); no feed-in costs; standing charge € 7.25/month in Frank's own comparison table
+  (April 2026), € 6.00 on comparison sites; billing per hour by default, per quarter as an option in the app (the
+  default here is per quarter, as the maintainer asked). Frank had not published a 2027 feed-in surcharge.
+- Day-ahead history: EnergyZero `v1/prices` (one request returns three days of quarter prices, identical to Nord Pool
+  for 20-11-2026; Nord Pool refuses dates older than about two months). The userscript/extension world fetches into
+  `be_epex_historie_v1` for the dates listed in `be_epex_historie_vraag_v1`. Actueel and Financieel share that list
+  through `beOvPrijsVraag`, each replacing only its own wish.
+
+### Actueel
+
+- `beOvVandaag` integrates the raw samples since local midnight (Europe/Amsterdam), split at quarter boundaries and at
+  the zero crossing; gaps of more than five minutes do not count. Today's quarter prices come from the price history,
+  also when the EPEX switch is off.
+- `beOvDagstand` compares it with today's with-battery cost under the rules of the year (before 2027 export counts as
+  netted if the Balans contract nets; from 2027 no VAT and no tax credit on export). The change in battery content
+  since midnight counts at the cost of today's charging: grid charge at that quarter's all-in import price, solar
+  charge at that quarter's export value. Without it the bar would show a loss every morning after a night of charging.
+- The bar shows only the verdict in words, rounded to 10 cents; nothing before one hour of samples; when more than a
+  tenth of today's with-battery energy has no price yet, the verdict waits. It also waits when more than five minutes
+  of samples lack battery power (possible with `omvormer` only), and there is no day status at all when the
+  with-battery side does not start at the same moment (a browser clock outside Europe/Amsterdam).
+- A failed price request is not an empty day: it is retried after 20 minutes instead of six hours, and Actueel
+  re-reads and re-requests today's prices every ten minutes until the day is complete.
+- Not changed in 7.6: the bar's own amount still uses the 2026 constants (`EB`, `ACTUEEL_SALDEERT`), so from 1-1-2027
+  it credits energy tax and VAT on export that no longer exist. `beOvCalculate` also still returns "unknown" above
+  10,000 taxable kWh per contract year, which a trading battery reaches once all import is taxable.
+
+### Planned quarters: import above the plan (maintainer's request, 8-12-2026)
+
+- Observed live on one installation in the night of 8-12-2026 (16 planned quarters, 02:00 to 06:00): `dayAheadPlans[].quantityW`
+  is the total grid import of the quarter, house load included (planned 3.16 to 3.17 kWh, measured 3.13 to 3.17 kWh in
+  the quarters without aFRR). In quarters that also had aFRR import the meter showed 0.10 to 0.22 kWh more than the plan.
+  For those quarters `values` carries `day_ahead_import`, `afrr_import` and `day_ahead_afrr_import`; the last one is the
+  unweighted mean of the other two. One aFRR quarter had `afrr_import: null` and no import above the plan.
+- `preparePrices`/`applyPlanning` store the planned power on the price row as `dayAheadW` (import plans only, absolute
+  value, removed when the quarter is no longer planned). It is archived with the row; rows archived before 7.6 have none.
+- `actueelPrijsRij` sets `splitImport: {soort, planW, dyn, boven}` for a planned quarter of exactly one quarter that has
+  `dayAheadW` and a finite `day_ahead_import` and is not a carried row; `ki` is then the dynamic price. `soort` is
+  `'afrr'` when the quarter also had aFRR import and `'onbalans'` otherwise; `boven` is the matching price
+  (`afrr_import` or `onbalans_import`), or null while it is unknown.
+- `actueelProjectieBereken` prices the import of such a quarter up to the plan at the dynamic price and the rest at the
+  `boven` price. The plan counts pro rata to the measured time in the quarter, so a running or partly measured quarter
+  is split the same way. An unknown price above the plan provisionally uses the dynamic price and is reported
+  (`onbekendKwh`). Without `dayAheadW` the old rules apply: Balans' mix for a mixed quarter, the dynamic price for a
+  planned one.
+- Import counts as above the plan from 0.02 kWh; below that the whole quarter is priced at the dynamic price (the
+  planned quarters without aFRR already differed from the plan by a few hundredths of a kWh). The amount, the count of
+  quarters, the tooltip, the popup and the hatching all use this one limit.
+- Balans gives no volume for the aFRR part of a quarter (`afrr_activated_energy_api` returns 403 since 17-11-2026), so
+  everything above the plan in a quarter with aFRR counts as aFRR, and a quarter without a plan cannot be split.
+- A later response that still lists the plan but without a usable `quantityW` keeps the power seen earlier.
+- The result carries `gemengd`: `dynKwh`/`dynEur` (the planned part of all split quarters), `afrr` and `onbalans`
+  (`kwh`, `eur`, `onbekendKwh` above the plan), `kwartieren`/`boven` (quarters with aFRR, and how many of those went
+  above the plan) and `perKwartier`.
+- Where it shows:
+  - the power chart (`battery-chart`): plugin `bePlanArcering` in the page script hatches, under the grid line, the
+    part up to the plan blue and the part above it purple (aFRR) or yellow (onbalans), in the hatch style of the
+    forecast chart. `arcering` in `be-actueel-allin-data` names every planned quarter of today that has a known
+    plan: `'afrr'` or `'onbalans'` when import went above the plan (hatched), else `'dyn'` (not hatched). The same
+    plugin adds to Balans' tooltip of that chart, for those quarters, the power that counts as planned import
+    ("EPEX-inkoop") and, in a hatched quarter, the power above it (`planTooltip` wraps `afterBody` and keeps what
+    Balans put there). A quarter of an earlier day is not judged and gets no line: until 9-12-2026 it showed all
+    its power as planned import, also when it had gone above the plan;
+  - the popup of "Resultaat vandaag": under Import the lines "gepland", "aFRR erboven" and "onbalans erboven", only when
+    something was imported above a plan;
+  - the tooltip of the tariff chart, for a quarter with aFRR or with import above the plan;
+  - the title of the schema price, and "Vandaag tot nu toe" in Financieel.
+- How Balans itself settles such a quarter is not known; the split is the maintainer's model. `PRICE_MODEL` was left
+  at 2: provisional days are recomputed by the archive maintenance anyway.
+- `src/dashboard.js` and `tests/day-ahead-pricing.cjs` (which tests that old copy) still describe the mix rule;
+  `tests/gemengd-kwartier.cjs` tests the userscript, including the page-script code of the tooltip and the hatching.
+
+### Impossible imbalance prices (maintainer's request, 9-12-2026)
+
+- Observed by the maintainer on 7-12-2026: Tenergy briefly served .NET's `Decimal.MaxValue` (2^96 − 1) as the
+  imbalance price, two values in a row, and corrected it soon after. Those values were no longer in the cache on
+  9-12-2026, so they were not seen in this session.
+- An imbalance price above € 15 per kWh in absolute value (or infinite) cannot exist: ±15,000 €/MWh is the European
+  technical price limit for balancing energy (ACER Decision 03-2022 amending the pricing methodology; Decision 09-2024
+  keeps it as the initial value after the transitional period, with an adjustment mechanism still to come). The limit
+  itself is a valid price. The cache of that same 7-12-2026 holds exactly 15 and 5.001 for three quarters between 17:00
+  and 18:15, next to quarters of 1.5 to 2.5 €/kWh; whether those are real prices or part of the same disturbance is
+  not known, and they are left alone. Raise the constant (`GRENS` in `BETenergy` and in
+  `src/tenergy.js`, `PRIJS_GRENS` in `src/afrr-market.js`) if the limit is raised.
+- Page side (`BETenergy.vulRij`): such a value counts as absent, whether it comes from Balans or from the cache, and is
+  also removed from `bewaardeTarieven`. If the quarter then has no usable price of its own, it temporarily takes the
+  last usable price of an earlier quarter (the row in the same list unless that one was itself taken over, else the
+  cache; at most 96 quarters back), marked `beOnbalansBron: 'vorig-kwartier'`. This is re-derived on every fill, so
+  the real price replaces it as soon as it exists; several impossible quarters in a row all take the same last usable
+  price. A price that is merely missing is never taken over: the 6.6 rule about carried prices still holds.
+- `actueelPrijsRij` reports `onbalansVervangen` (only when the imbalance price of that side is the one applied) and
+  makes the row provisional; the tariff chart's tooltip says so. Such a price is not stored in `bewaardeTarieven`.
+- Storage side: an impossible price never replaces a usable one, and an impossible stored price never blocks a later
+  usable one, whatever its source or `klaar` state. Without anything usable it is stored as it is, so the page can
+  recognize it. Within a quarter the Tenergy fetcher takes the last usable minute as a provisional price.
+- Not covered: aFRR and day-ahead prices from Balans, and `verloop` observations stored before this change.
+
+### Popup of "Resultaat vandaag" and "Vandaag tot nu toe" (maintainer's request, 8-12-2026)
+
+- The popup only shows the outcome, in one three-column grid (`be-dag-tabel`: description, detail, amount; every
+  amount in the last column): import, export, what was paid with the battery, what of that is still in the battery
+  (only when that difference is noticeable) and the balance, then both without-battery amounts. The difference on a
+  without-battery line is worded from that contract's side and to the cent ("€ 2,78 goedkoper" = that contract was
+  cheaper than with the battery); the bar keeps the rounded verdict about the battery. The lower part is always incl.
+  energy tax and VAT and says so when the upper part shows bare prices. No explanation in the popup; what delays or
+  weakens the verdict is one short line.
+- The single link "Details en uitleg" opens Financieel at the panel "Met of zonder accu". Its first block, "Vandaag tot
+  nu toe" (`beOvVandaagHtml`), holds the full build-up and every explanation. It is drawn from what Actueel computed
+  last (`actueelLaatsteDag`), only for the same installation and at most ten minutes old; opened from another page it
+  is absent. The settings dialog is reached from the panel's own button.
+- The calculation of the dynamic contract can be checked per quarter as kWh × price (maintainer's request,
+  9-12-2026). One table (`beOvKwartierHtml`) shows house consumption, PV production, import, export, the bare
+  day-ahead price, the all-in price per kWh and the amount, with the formula below it. The battery is not in it (a
+  per-hour version with with-battery columns was dropped the same day: charging hours looked like a loss).
+  Consumption is import − export + PV. The PV and consumption columns need the inverter's PV reading and are absent
+  with `meting: 'net'`; the export columns appear only on a day with export. It is used in two places:
+  - inside "Vandaag tot nu toe" as "Per kwartier: zonder accu op een dynamisch contract" (collapsed by default), from
+    `kwartier` in the result of `beOvVandaag`; its total equals the dynamic amount of the first table;
+  - in the panel after "Per dag" as "Per kwartier: een dag zonder accu op een dynamisch contract", for one day chosen
+    in a select (default the last day of the comparison), from `beOvDagKwartieren` (per hour with `net`). This one is
+    also there when Financieel is opened from another page than Actueel. Below the total it ties in with that day's
+    amount in "Per dag": the standing charge and, when it is not zero, a line for what the contract-year netting and
+    energy tax change. The price per kWh is the one of a contract year with more import than export
+    (`beOvCmpTarief`); in the test data the quarters then add up to the day amount exactly.
+
+### Storage and requests
+
+- Quarter data per day lives in `be_zonder_accu_v4:<id>`: load and PV per quarter, grid − battery, AC charge, solar
+  charge and discharge per hour, in whole Wh. Older caches (`v1` to `v3`) are removed on load.
+- It is fetched one day per request with 1.25 s spacing: on the user's click, and by itself for days of the last week
+  (at most three at a time, each day once per page load). A 429 pauses for max(60 s, Retry-After), also for the other
+  requests of the plugin (`be_api_retry_until`), and continues, at most eight times per run. After a run that ended
+  with an error nothing is fetched automatically until the button is used or the page reloads. A day whose exact PV
+  total could not be fetched (`zt`) is offered again after three days.
+- Settings are `compare` (with `versie: 2`) inside `be_overzicht_settings_v1`; what an earlier 7.6 test build stored is
+  dropped except the connection type. They are edited in the dialog "Tarieven en verliezen" inside the Financieel
+  shadow root, opened from the panel and from "Instellingen & uitleg". The link in the Actueel popup opens the panel
+  itself (`beOvDoel`).
+- The with-battery side uses `total_sell_eur − total_buy_eur`. Whether aFRR/deal payouts (`balance_energie_eur`,
+  `deal_customer_share_eur`) are already in `total_sell_eur` is unknown (both were zero on all observed days); the panel
+  reports their sum instead of adding it. `savings_vs_fixed_eur` / `savings_vs_dynamic_eur` are Balans' own figures
+  with Balans' reference tariffs and are quoted as such.
+- `pols()` (All-in toggle, settings gear and CSV download on Resultaten) is never called, already in 6.3.2; that
+  panel is unreachable. The copies `src/dashboard.js` and `src/financial-beta.js` are older than the userscript.

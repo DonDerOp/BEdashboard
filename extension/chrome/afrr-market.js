@@ -928,7 +928,7 @@
       s?.authBlocked?'Automatisch gepauzeerd na toegangsweigering. Test opnieuw na controle van de sleutel.':
       wait?'Volgende aanvraag over '+wait+' s.':'Wacht op de gedeelde aanvraagplanner.');
     text('[data-diagnostic]','Omgeving: '+(config.environment||'production')+'\nEndpoint: '+HOSTS[config.environment||'production']+PATH+
-      '\nDashboardversie: 7.5'+
+      '\nDashboardversie: 7.6'+
       '\nVerbindingsmodule: '+REQUEST_REVISION+
       '\nUserscriptmanager: '+managerDescription()+
       '\nNetwerkfunctie userscriptmanager: '+(manager().request?'beschikbaar':'ontbreekt')+
@@ -966,6 +966,11 @@
   // mid = laatste middenprijs. Toestand 2: afnemen max(op,mid), invoeden min(af,mid).
   // Alleen afsluiten als het kwartier compleet is; anders blijft de volgende bron staan.
   const PRIJS_CACHE='be_onbalans_tenergy_v1',OFFICIEEL_POGING='be_onbalans_officieel_poging_v1';
+  // 7.6: boven de Europese technische prijsgrens voor balanceringsenergie (±15.000 €/MWh, hier in €/kWh; zie
+  // BETenergy in het paginadeel) bestaat geen prijs. Zo'n prijs in de cache telt als afwezig, en een onmogelijke
+  // nieuwe prijs vervangt geen bruikbare. Staat er niets bruikbaars, dan wordt hij wel bewaard: het paginadeel
+  // herkent hem en neemt tijdelijk de prijs van het vorige kwartier.
+  const PRIJS_GRENS=15,onzinPrijs=r=>!!r&&[r.ki,r.ke].some(x=>Number.isFinite(x)&&Math.abs(x)>PRIJS_GRENS);
   function kwartierUitReeks(rows,q){
     if(!rows.some(r=>r.start>=q+QUARTER))return null;
     const pts=rows.filter(r=>r.start>=q&&r.start<q+QUARTER);
@@ -994,9 +999,9 @@
     kandidaten.forEach(q=>gecontroleerd.add(q));
     const c=leesPrijsCache();let changed=false;
     for(const q of kandidaten){
-      const old=c[q];
+      const old=onzinPrijs(c[q])?null:c[q];
       if(old&&(old.bron==='tennet-officieel'||old.bron==='tennet-12s'))continue;
-      const r=kwartierUitReeks(rows,q);if(!r)continue;
+      const r=kwartierUitReeks(rows,q);if(!r||(old&&onzinPrijs(r)))continue;
       c[q]={ki:r.ki,ke:r.ke,klaar:true,bron:'tennet-12s',rs:r.rs,regel:'TenneT 12 s, regeltoestand '+r.rs,op:r.op,af:r.af,mid:r.mid,punten:r.punten,
         ...(old&&old.bron==='tenergy'?{tg:{ki:old.ki,ke:old.ke,klaar:!!old.klaar}}:{})};
       changed=true;
@@ -1008,7 +1013,8 @@
     const c=leesPrijsCache();let changed=false;
     for(const p of quarters){
       if(!Number.isFinite(p?.start)||p.end>Date.now())continue;
-      const old=c[p.start]||{};
+      const old=(onzinPrijs(c[p.start])?null:c[p.start])||{};
+      if(onzinPrijs(p)&&(Number.isFinite(old.ki)||Number.isFinite(old.ke)))continue;
       const ki=Number.isFinite(p.ki)?p.ki:old.ki,ke=Number.isFinite(p.ke)?p.ke:old.ke;
       if(!Number.isFinite(ki)&&!Number.isFinite(ke))continue;
       const rs=Number.isFinite(p.rs)?p.rs:old.rs;
