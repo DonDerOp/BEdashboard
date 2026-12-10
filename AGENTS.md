@@ -509,3 +509,73 @@ fixed and on a dynamic contract? It appears in two places:
   with Balans' reference tariffs and are quoted as such.
 - `pols()` (All-in toggle, settings gear and CSV download on Resultaten) is never called, already in 6.3.2; that
   panel is unreachable. The copies `src/dashboard.js` and `src/financial-beta.js` are older than the userscript.
+
+## Version 7.7 — inverter loss in Resultaten and the Actueel popup
+
+Requested by the maintainer on 10-12-2026 (announced in GitHub Discussions). Decisions taken that day:
+
+- One loss assumption: the loss fraction is 1 − `compare.rte` (the "Rendement laden en ontladen samen" setting of the
+  7.6 comparison, default 85%, so 15% loss), validated by `beOvVerliesModel`. There is no separate percentage setting.
+- Lost kWh = fraction × charged kWh. Cost = lost kWh × the average import price of that day, as the line next to it
+  shows it (all-in in the popup when all-in is on).
+- The spread is in the same prices as the rest of its overview (maintainer's choice, 10-12-2026, after first asking for
+  "2 ct each way, so 4 ct" on top): how far the sell price had to be above the buy price to break even after the loss.
+  Balans charges market × 1.21 + € 0.02 on import and pays market × 1.21 − € 0.02 on export (`boek` in
+  `actueelProjectieBereken`; `OPSLAG` is VAT-inclusive, € 0.0165 without VAT as the Fact(uur)checker found); all-in
+  adds energy tax on both sides (`actueelAllin`, netting). `beVerlies(kWh, price, stand)`:
+  - `'balans'` (Resultaten, Balans' average prices incl. VAT and surcharge) and `'allin'` (popup all-in): the surcharge
+    is inside both prices, so break-even sell price P / rte and spread P × fraction / rte. `spreadMarkt` = that + € 0.04
+    is the same spread on the market price incl. VAT; the tooltip gives it, so the 4 ct stay visible.
+  - `'kaal'` (popup bare): bare market price without VAT and surcharge; cost per bought kWh P + 0.02 / 1.21, spread
+    (P + 0.02 / 1.21) × fraction / rte + 2 × 0.02 / 1.21.
+  Test builds of 7.7 first showed a market spread incl. VAT for all modes; that was replaced the same day.
+- This is a simple model on purpose: it applies the AC round-trip
+  figure to the battery counters (DC at the terminals, see 7.6) and prices the loss at the average import price, not at
+  the price of the quarters in which the battery charged. The amount is already inside the day result; it is shown,
+  never added.
+- `beVerlies` holds the math; `beVerliesResultaten` and the popup only present it.
+
+### Resultaten
+
+- Verified live 10-12-2026: Balans' own table `#summary-table-wrapper` lists per day (month view) or per month the
+  columns Datum, Totaal, Handelsresultaat, Besparingen, Bespaarde terugleverkosten, Import/Export (kWh), Gem. prijs
+  (inkoop/verkoop), Batterij (laden/ontladen) and a chevron; rows carry `data-period`. Prices are incl. VAT and the
+  € 0.02 surcharge, as the page states ("incl. BTW en € 0,02 leverkosten"); `beVerliesResultaten` relies on that for
+  the spread (`'balans'`).
+- The plugin's own Resultaten layer (`plan`, `herteken`, `beResultatenTabel`) has been switched off since v6; its column
+  indices no longer match this table. The 7.7 column is independent of it.
+- `beVerliesResultaten` inserts a column "Omvormerverlies (x%)" after the Batterij column. It finds the Batterij and
+  Gem. prijs columns by header text and reads the first line of each cell (charged kWh, average import price), so the
+  figures can be recomputed from the table itself. Without either header it removes its own cells. Own cells carry
+  `data-be-verlies`; a full-width row (one cell with colspan) gets one extra column.
+- `startVerliesResultaten` looks the table up every 1.5 s (one id lookup) and puts a MutationObserver on it; the update
+  only writes what differs, so its own writes cause one extra pass and then stop. It also reruns on
+  `be-financial-settings-update`.
+
+### Actueel
+
+- `verliesRegels` in `actueelResultaatHtml` adds "Omvormerverlies (x%)" under Export, plus a sub-line with the needed
+  spread. Charged kWh = `actueelDagEnergie.battery.min` (DC, since Amsterdam midnight), only when its scope is this
+  installation and today; price = the average import price of the Import line, all-in or bare as the popup, for both the
+  cost and the spread. Not
+  shown below 0.05 kWh charged. `≈` marks partial measurements; without a priced import the amount says "prijs volgt".
+
+### Battery content in the day status: wording (maintainer's request, 10-12-2026)
+
+- Reported as confusing: "nog in de accu" read as the whole battery content, and its price only comes from today, also
+  for energy charged yesterday. Option A was chosen: same calculation, clearer wording. Valuing the content at a
+  running average cost over the last ~25 h (option B) was deferred to a later release.
+- `beOvDagstand` returns `prijsBron`: `'laden'` (cost of today's charging), `'inkoop'` (nothing charged today: today's
+  average all-in import price) or `'vast'` (no import yet: the fixed tariff). `beOvVoorraadPrijsTekst` turns it into a
+  short label and a sentence; when the battery is emptier than at midnight the sentence says that yesterday's cost is
+  unknown, so today's price is used.
+- Popup: "accu voller/leger dan om middernacht" with "≈ kWh × price" in the middle column and the explanation as a
+  tooltip on the name (this replaces the 7.6 rule "no explanation in the popup" for this one line). Financieel
+  "Vandaag tot nu toe": "Accu voller/leger dan om middernacht · ≈ kWh × price (label)" and the sentence in the
+  explanation.
+- The maintainer then read the 6.9 kWh as wrong next to 27.4 kWh import and 4.0 kWh export (10-12-2026). Net grid use
+  also feeds the house and the losses (that day: load 13.7 kWh, charged 22.1 kWh, discharged 15.1 kWh at the battery).
+  `beOvVoorraadKwhZin` therefore states charged and discharged kWh and that the difference is converted to grid energy
+  with the efficiency (`voorraad = (laden − ontladen / 0.965) / e`); it is in the popup tooltip and in Financieel.
+- The spread line names its unit ("incl. btw en opslag", "all-in, incl. opslag", "kaal, incl. opslag"); the tooltip of the
+  loss line says whether its price is all-in (incl. VAT, surcharge and energy tax) or bare (market price without them).

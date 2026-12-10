@@ -4627,6 +4627,23 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       return sub('gepland', g.dynKwh, g.dynEur, 0) + (g.afrr.kwh > 0 ? sub('aFRR erboven', g.afrr.kwh, g.afrr.eur, g.afrr.onbekendKwh) : '') +
         (g.onbalans.kwh > 0 ? sub('onbalans erboven', g.onbalans.kwh, g.onbalans.eur, g.onbalans.onbekendKwh) : '');
     }
+    // 7.7: wat er vandaag bij laden en ontladen verloren ging (beVerlies): het geladen deel uit de metingen van vandaag,
+    // tegen de gemiddelde inkoopprijs van de regel Import. Het bedrag zit al in Import en Export: grijs en zonder teken.
+    // De spread staat in dezelfde stand (all-in of kaal) als de regels Import en Export.
+    function verliesRegels() {
+      var bron = actueelDagEnergie, accu = bron && bron.scope === KLANT + ':' + actueelEnergieDag(Date.now()).key && bron.battery;
+      if (!accu || !(accu.min >= 0.05)) return '';
+      var v = beVerlies(accu.min, res.geprijsdeImportKwh > 0 ? res.resultaatImportEur / res.geprijsdeImportKwh : null, aan ? 'allin' : 'kaal');
+      var ca = accu.deel ? '≈ ' : '', pct = getal(v.pct, v.pct % 1 ? 1 : 0);
+      var titel = pct + '% van ' + ca + getal(accu.min, 1) + ' kWh geladen komt niet terug, tegen de inkoopprijs van de regel Import (' +
+        (aan ? 'all-in: incl. btw, opslag en energiebelasting' : 'kaal: marktprijs zonder btw, opslag en energiebelasting') + '). Het bedrag zit al in Import en Export. ' +
+        'Het rendement stel je in bij Financieel › Tarieven en verliezen.';
+      return regel('<span title="' + titel + '">Omvormerverlies (' + pct + '%)</span>',
+          ca + getal(v.kwh, 1) + ' kWh' + (v.prijs === null ? '' : ' × € ' + getal(v.prijs, 3)),
+          v.eur === null ? '<span class="be-dag-wacht">prijs volgt</span>' : '<span style="color:#6c757d">' + beVerliesEuro(v.eur, 2) + '</span>') +
+        (v.spread === null ? '' : regel('<span title="' + beVerliesSpreadTekst(v) + '">spread nodig voor winst</span>',
+          '≥ ' + beVerliesEuro(v.spread, 3) + beVerliesSpreadEenheid(v), '', 'be-dag-sub'));
+    }
     function kosten(n) {
       return n < -0.004 ? '€ ' + getal(-n, 2) + ' opbrengst' : '€ ' + getal(Math.max(0, n), 2);
     }
@@ -4668,9 +4685,12 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
           oordeel(s.verschilVast, 'vast', schatting) + ' · ' + (s.verschilDyn === null ? '<span class="be-dag-wacht">dynamisch: prijzen volgen</span>' : oordeel(s.verschilDyn, 'dynamisch', schatting)) + '</span>';
         // Met een merkbaar verschil in accu-inhoud: wat betaald is, wat daarvan nog in de accu zit (of uit de accu
         // van gisteren kwam) en wat er per saldo overblijft. Anders één regel.
+        // 7.7: het verschil met middernacht, niet de inhoud, met kWh × prijs; de tooltip zegt waar de prijs vandaan komt.
+        var vp = beOvVoorraadPrijsTekst(s), vTitel = ['Niet wat er in de accu zit, maar hoeveel voller of leger hij is dan om middernacht.',
+          beOvVoorraadKwhZin(za, s), vp.zin].filter(Boolean).join(' ');
         if (voorraad) blok += regel('Met accu betaald', '', kosten(s.betaald)) + (s.voorraad > 0
-          ? regel('nog in de accu', '≈ ' + getal(s.voorraad, 1) + ' kWh', (s.voorraadEur >= 0 ? '− € ' : '+ € ') + getal(Math.abs(s.voorraadEur), 2), 'be-dag-sub')
-          : regel('uit de accu van gisteren', '≈ ' + getal(-s.voorraad, 1) + ' kWh', (s.voorraadEur <= 0 ? '+ € ' : '− € ') + getal(Math.abs(s.voorraadEur), 2), 'be-dag-sub')) +
+          ? regel('<span title="' + vTitel + '">accu voller dan om middernacht</span>', '≈ ' + getal(s.voorraad, 1) + ' kWh × ' + beVerliesEuro(s.prijs, 3), (s.voorraadEur >= 0 ? '− € ' : '+ € ') + getal(Math.abs(s.voorraadEur), 2), 'be-dag-sub')
+          : regel('<span title="' + vTitel + '">accu leger dan om middernacht</span>', '≈ ' + getal(-s.voorraad, 1) + ' kWh × ' + beVerliesEuro(s.prijs, 3), (s.voorraadEur <= 0 ? '+ € ' : '− € ') + getal(Math.abs(s.voorraadEur), 2), 'be-dag-sub')) +
           regel('Met accu, per saldo', '', kosten(s.kosten), 'be-dag-som');
         else blok += regel('Met accu', '', kosten(s.kosten), 'be-dag-som');
         blok += regel('Zonder accu, vast', naast(s.vast), kosten(s.vast)) +
@@ -4696,7 +4716,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         '<div class="be-dag-popup">' +
           // Eén raster voor beide delen, zodat alle bedragen in dezelfde kolom onder elkaar staan.
           '<div class="be-dag-tabel"><span class="be-dag-popup-kop">Vandaag · ' + (aan ? 'all-in' : 'kaal') + '</span>' +
-            stroom(false) + geplandRegels() + stroom(true) + vg.blok + '</div>' + (vg.voet || '') +
+            stroom(false) + geplandRegels() + stroom(true) + verliesRegels() + vg.blok + '</div>' + (vg.voet || '') +
         '</div>' +
       '</details>';
   }
@@ -13462,6 +13482,143 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   }
   // De rekenwijze die bij de instellingen hoort (zie boven).
   function beOvMethode(c) { return c && c.meting === 'net' ? 'net' : c && c.verlies === 'model' ? 'model' : 'omvormer'; }
+  // 7.7: omvormerverlies bij laden en ontladen, voor Resultaten (beVerliesResultaten) en de popup van "Resultaat
+  // vandaag". Van wat de accu laadt komt (100 − rendement)% niet terug: het rendement laden en ontladen samen uit
+  // "Tarieven en verliezen" (compare.rte, standaard 85%, dus 15% verlies; één aanname voor beide functies, keuze van de
+  // beheerder op 10-12-2026). Het verlies kost dat deel van de geladen kWh tegen de gemiddelde inkoopprijs zoals de
+  // regels ernaast die tonen.
+  // De spread staat in dezelfde prijzen als de rest van het overzicht (keuze van de beheerder, 10-12-2026): hoeveel de
+  // verkoopprijs boven de inkoopprijs moest liggen om na het verlies quitte te spelen. Balans rekent per kWh
+  // markt × 1,21 + € 0,02 bij inkoop en markt × 1,21 − € 0,02 bij verkoop (boek() in actueelProjectieBereken; de € 0,02
+  // is incl. btw, € 0,0165 zonder), en all-in komt daar aan beide kanten energiebelasting bij (actueelAllin, saldering).
+  // stand:
+  // - 'allin' (popup all-in) en 'balans' (Resultaten: Balans' gemiddelde prijzen, incl. btw en opslag): de opslag zit al
+  //   in beide prijzen. Quitte bij verkoopprijs P / rte, spread P × v / rte (v = verliesdeel). In marktprijs incl. btw
+  //   is dat die spread + 2 × € 0,02 (spreadMarkt, voor de tooltip).
+  // - 'kaal' (popup kaal): kale marktprijs zonder btw en opslag. Per ingekochte kWh kost het P + € 0,02 / 1,21; quitte
+  //   bij verkoop (P + € 0,02 / 1,21) / rte + € 0,02 / 1,21, spread (P + € 0,02 / 1,21) × v / rte + 2 × € 0,02 / 1,21.
+  // Het bedrag zit al in import en export en telt niet extra.
+  function beVerlies(geladenKwh, inkoopprijs, stand) {
+    var rte = beOvVerliesModel(beOvSettings.compare).rte, deel = 1 - rte, kaal = stand === 'kaal', opslag = kaal ? OPSLAG / BTW : OPSLAG;
+    var kwh = beOvFinite(geladenKwh) && geladenKwh > 0 ? geladenKwh * deel : 0, p = beOvFinite(inkoopprijs) ? inkoopprijs : null;
+    var kost = p === null ? null : kaal ? p + opslag : p;
+    return {pct: Math.round(deel * 1000) / 10, kwh: kwh, prijs: p, eur: p === null ? null : kwh * p, stand: kaal ? 'kaal' : stand === 'allin' ? 'allin' : 'balans',
+      opslag: opslag, spreadVerlies: kost === null ? null : kost * deel / rte, spreadOpslag: kaal ? 2 * opslag : 0,
+      spread: kost === null ? null : kost * deel / rte + (kaal ? 2 * opslag : 0),
+      quitte: kost === null ? null : kost / rte + (kaal ? opslag : 0),
+      spreadMarkt: kost === null || kaal ? null : kost * deel / rte + 2 * OPSLAG};
+  }
+  // De eenheid achter het bedrag en de opbouw van de spread in woorden, voor de tooltips.
+  function beVerliesSpreadEenheid(v) {
+    return v.stand === 'kaal' ? ' / kWh kaal, incl. opslag' : v.stand === 'allin' ? ' / kWh all-in, incl. opslag' : ' / kWh incl. btw en opslag';
+  }
+  function beVerliesSpreadTekst(v) {
+    if (v.stand === 'kaal') return beVerliesEuro(v.spreadVerlies, 3) + ' door het verlies + ' + beVerliesEuro(v.spreadOpslag, 3) +
+      ' opslag (€ 0,0165 bij inkoop en € 0,0165 bij verkoop, zonder btw) = ' + beVerliesEuro(v.spread, 3) + ' per kWh op de kale marktprijs. ' +
+      'Inkoop gemiddeld ' + beVerliesEuro(v.prijs, 3) + ' kaal, quitte bij verkoop vanaf ' + beVerliesEuro(v.quitte, 3) + ' kaal. Zonder btw en energiebelasting.';
+    var naam = v.stand === 'allin' ? 'all-in' : '';
+    return 'De ' + (naam ? naam + ' ' : '') + 'verkoopprijs moest minstens ' + beVerliesEuro(v.spread, 3) + ' per kWh boven de ' + (naam ? naam + ' ' : '') +
+      'inkoopprijs liggen: inkoop gemiddeld ' + beVerliesEuro(v.prijs, 3) + ', quitte bij verkoop vanaf ' + beVerliesEuro(v.quitte, 3) + '. ' +
+      'De opslag van € 0,02 bij inkoop en bij verkoop zit al in deze prijzen; op de marktprijs incl. btw is de spread ' + beVerliesEuro(v.spreadMarkt, 3) +
+      ' (' + beVerliesEuro(v.spread, 3) + ' verlies + € 0,040 opslag).' + (v.stand === 'allin' ? ' All-in telt energiebelasting op inkoop en verkoop (saldering).' : '');
+  }
+  // Bedrag in euro's met n decimalen; een min als '−'.
+  function beVerliesEuro(n, decimalen) {
+    return (n < 0 ? '− ' : '') + '€ ' + Math.abs(n).toLocaleString('nl-NL', {minimumFractionDigits: decimalen, maximumFractionDigits: decimalen});
+  }
+  // Resultaten: Balans' tabel per dag of maand (#summary-table-wrapper) krijgt na "Batterij (laden/ontladen)" een kolom
+  // "Omvormerverlies": verloren kWh en wat dat kostte, en daaronder de spread die nodig was. De getallen komen uit de
+  // tabel zelf (eerste regel van Batterij en van Gem. prijs), zodat ze zijn na te rekenen. De kolommen worden op hun
+  // kop gezocht; ontbreekt er een, dan blijft de tabel zoals Balans hem maakt.
+  function beVerliesGetal(tekst) {
+    var m = String(tekst || '').replace(/−/g, '-').replace(/[\s€]/g, '').match(/-?[0-9.]*[0-9](,[0-9]+)?/);
+    if (!m) return null;
+    var v = Number(m[0].replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(v) ? v : null;
+  }
+  function beVerliesEersteRegel(cel) {
+    var d = document.createElement('div');
+    d.innerHTML = String(cel.innerHTML).split(/<br\s*\/?>/i)[0];
+    return d.textContent;
+  }
+  function beVerliesResultaten() {
+    if (!/^\/customer\/[^/]+\/results\/?$/.test(location.pathname)) return;
+    var w = document.getElementById('summary-table-wrapper'), kopRij = w && w.querySelector('thead tr');
+    if (!kopRij) return;
+    var eigenKop = kopRij.querySelector('[data-be-verlies]');
+    var koppen = Array.from(kopRij.cells).filter(function (c) { return !c.hasAttribute('data-be-verlies'); });
+    function zoek(re) { for (var i = 0; i < koppen.length; i++) if (re.test(koppen[i].textContent.trim())) return i; return -1; }
+    var iAccu = zoek(/^Batterij/i), iPrijs = zoek(/^Gem\.?\s*prijs/i);
+    var rijen = Array.from(w.querySelectorAll('tbody tr'));
+    if (iAccu < 0 || iPrijs < 0) {
+      if (eigenKop) eigenKop.remove();
+      rijen.forEach(function (r) {
+        var c = r.querySelector('[data-be-verlies]'), breed = r.querySelector('[data-be-verlies-breed]');
+        if (c) c.remove();
+        if (breed) { breed.colSpan -= 1; breed.removeAttribute('data-be-verlies-breed'); }
+      });
+      return;
+    }
+    var v0 = beVerlies(0, null, 'balans'), uitleg = 'Van wat de accu laadt, komt ' + v0.pct.toLocaleString('nl-NL') + '% niet terug bij het ontladen ' +
+      '(rendement laden en ontladen samen, in te stellen in Financieel bij Tarieven en verliezen). Kosten = verloren kWh × gemiddelde ' +
+      'inkoopprijs van die periode; het bedrag zit al in het resultaat. Spread = hoeveel de gemiddelde verkoopprijs boven de gemiddelde ' +
+      'inkoopprijs moest liggen om na het verlies quitte te spelen, in de prijzen van de kolom Gem. prijs (incl. btw en de opslag van € 0,02 ' +
+      'bij inkoop en bij verkoop, zonder energiebelasting).';
+    if (!eigenKop || eigenKop.previousElementSibling !== koppen[iAccu]) {
+      if (!eigenKop) { eigenKop = document.createElement('th'); eigenKop.scope = 'col'; eigenKop.setAttribute('data-be-verlies', ''); }
+      koppen[iAccu].after(eigenKop);
+    }
+    var kopTekst = 'Omvormerverlies (' + v0.pct.toLocaleString('nl-NL') + '%)';
+    if (eigenKop.textContent !== kopTekst) eigenKop.textContent = kopTekst;
+    if (eigenKop.title !== uitleg) eigenKop.title = uitleg;
+    rijen.forEach(function (r) {
+      var eigen = r.querySelector('[data-be-verlies]'), cellen = Array.from(r.cells).filter(function (c) { return c !== eigen; });
+      // Een rij met één cel over de hele breedte (bijv. "geen gegevens") schuift mee met de extra kolom.
+      if (cellen.length === 1 && cellen[0].colSpan > 1) {
+        if (eigen) eigen.remove();
+        if (cellen[0].colSpan === koppen.length) { cellen[0].colSpan = koppen.length + 1; cellen[0].setAttribute('data-be-verlies-breed', ''); }
+        return;
+      }
+      if (cellen.length !== koppen.length) { if (eigen) eigen.remove(); return; }
+      var geladen = beVerliesGetal(beVerliesEersteRegel(cellen[iAccu])), prijs = beVerliesGetal(beVerliesEersteRegel(cellen[iPrijs]));
+      // De gemiddelde inkoopprijs in deze tabel is incl. btw en € 0,02 opslag, zoals Balans erboven vermeldt.
+      var v = beVerlies(geladen, prijs, 'balans'), html, titel;
+      if (geladen === null || geladen < 0.05) { html = '—'; titel = geladen === null ? 'Geen laadgegevens.' : 'Niet geladen.'; }
+      else {
+        html = v.kwh.toLocaleString('nl-NL', {minimumFractionDigits: 1, maximumFractionDigits: 1}) + ' kWh' + (v.eur === null ? '' : ' · ' + beVerliesEuro(v.eur, 2)) +
+          '<br><span class="text-muted">' + (v.spread === null ? 'spread: geen inkoopprijs' : 'spread ≥ ' + beVerliesEuro(v.spread, 3) + beVerliesSpreadEenheid(v)) + '</span>';
+        titel = v0.pct.toLocaleString('nl-NL') + '% van ' + geladen.toLocaleString('nl-NL', {minimumFractionDigits: 1}) + ' kWh geladen = ' +
+          v.kwh.toLocaleString('nl-NL', {maximumFractionDigits: 2}) + ' kWh verloren' +
+          (v.eur === null ? '.' : ', × ' + beVerliesEuro(prijs, 3) + ' inkoop = ' + beVerliesEuro(v.eur, 2) +
+            '. Spread: ' + beVerliesSpreadTekst(v));
+      }
+      if (!eigen) { eigen = document.createElement('td'); eigen.setAttribute('data-be-verlies', ''); }
+      if (eigen.previousElementSibling !== cellen[iAccu]) cellen[iAccu].after(eigen);
+      if (eigen.innerHTML !== html) eigen.innerHTML = html;
+      if (eigen.title !== titel) eigen.title = titel;
+    });
+  }
+  // Balans bouwt de rijen opnieuw bij een andere periode: een waarnemer op de tabel werkt de kolom dan bij. Eigen
+  // wijzigingen geven één extra ronde zonder verschil, daarna niets meer. Zoeken naar de tabel kost alleen een id-opzoeking.
+  function startVerliesResultaten() {
+    var tabel = null, waarnemer = null, gepland = false;
+    function bewaak() {
+      var w = document.getElementById('summary-table-wrapper');
+      if (!w || w === tabel) return;
+      if (waarnemer) waarnemer.disconnect();
+      tabel = w;
+      waarnemer = new MutationObserver(function () {
+        if (gepland) return;
+        gepland = true;
+        setTimeout(function () { gepland = false; beVerliesResultaten(); }, 50);
+      });
+      waarnemer.observe(w, {childList: true, subtree: true, characterData: true});
+      beVerliesResultaten();
+    }
+    bewaak();
+    setInterval(bewaak, 1500);
+    document.addEventListener('be-financial-settings-update', beVerliesResultaten);
+  }
   // Verlies van omvormer en accu op één dag, in kWh, zonder het verlies in de accu zelf en zonder het omzetverlies
   // van zonnestroom (dat heeft een gewone zonne-omvormer ook):
   // - model = stilstand + omzetting bij laden en ontladen − wat rechtstreeks laden uit de panelen aan omzetting uitspaart;
@@ -13845,17 +14002,37 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     if (!za || !(za.dekking > 0) || !beOvFinite(za.vast) || !beOvFinite(za.voorraad) || !tarief || !met || !['imp', 'exp', 'inkoop', 'verkoop'].every(function (k) { return beOvFinite(met[k]); })) return null;
     var ebBtw = eb * BTW, oud = jaar < '2027', model = beOvVerliesModel(settings.compare);
     var betaald = met.inkoop + met.imp * ebBtw - (oud ? met.verkoop + (settings.salderen ? met.exp * ebBtw : 0) : met.verkoop / BTW);
-    var prijs = met.imp > 0.05 ? (met.inkoop + met.imp * ebBtw) / met.imp : tarief.vastAf, kost = 0, kwh = 0;
+    var prijs = met.imp > 0.05 ? (met.inkoop + met.imp * ebBtw) / met.imp : tarief.vastAf, prijsBron = met.imp > 0.05 ? 'inkoop' : 'vast', kost = 0, kwh = 0;
     Object.keys(za.laad || {}).forEach(function (s) {
       var l = za.laad[s], p = prijsMet ? prijsMet(+s) : null;
       var zonBekend = !!p && beOvFinite(p.terug);
       kost += l.ac * (p && beOvFinite(p.af) ? p.af : prijs) + (zonBekend ? l.dc * model.pv * p.terug : 0);
       kwh += l.ac + (zonBekend ? l.dc / model.e : 0);
     });
-    if (kwh > 0.05) prijs = kost / kwh;
+    if (kwh > 0.05) { prijs = kost / kwh; prijsBron = 'laden'; }
     var voorraad = za.voorraad, voorraadEur = voorraad * prijs, kosten = betaald - voorraadEur;
-    return {betaald: betaald, voorraad: voorraad, voorraadEur: voorraadEur, prijs: prijs, kosten: kosten, tariefVast: tarief.vastAf,
+    return {betaald: betaald, voorraad: voorraad, voorraadEur: voorraadEur, prijs: prijs, prijsBron: prijsBron, kosten: kosten, tariefVast: tarief.vastAf,
       vast: za.vast, dyn: beOvFinite(za.dyn) ? za.dyn : null, verschilVast: kosten - za.vast, verschilDyn: beOvFinite(za.dyn) ? kosten - za.dyn : null};
+  }
+  // 7.7: waartegen het verschil in accu-inhoud met middernacht telt (beOvDagstand.prijsBron), kort voor achter de prijs
+  // en als zin voor de uitleg. Gemeld als verwarrend (10-12-2026): "nog in de accu" las als de hele inhoud, en de prijs
+  // komt alleen van vandaag, ook voor stroom die gisteren is geladen.
+  // 7.7: waar de kWh van het verschil met middernacht vandaan komen (gevraagd door de beheerder, 10-12-2026: de netto
+  // afname van het net leek de accu-inhoud te moeten zijn). za = beOvVandaag: laden en ontladen aan de accu (gelijkstroom).
+  function beOvVoorraadKwhZin(za, s) {
+    if (!za || !beOvFinite(za.laden) || !beOvFinite(za.ontladen) || !s || !beOvFinite(s.voorraad)) return '';
+    function k(v) { return beOvGetal(Math.abs(v), 1) + ' kWh'; }
+    return 'Sinds middernacht ' + k(za.laden) + ' geladen en ' + k(za.ontladen) + ' ontladen, gemeten aan de accu. Omgerekend naar stroom van het net ' +
+      '(met het rendement uit Tarieven en verliezen) is de accu ≈ ' + k(s.voorraad) + (s.voorraad >= 0 ? ' voller' : ' leger') + '. ' +
+      'Wat je netto van het net nam (import − export), ging ook naar je eigen verbruik en naar verliezen; dat is dus meer.';
+  }
+  function beOvVoorraadPrijsTekst(s) {
+    var bron = s && s.prijsBron;
+    return {kort: bron === 'laden' ? 'kostprijs laden vandaag' : bron === 'inkoop' ? 'gem. inkoopprijs vandaag' : 'vast tarief',
+      zin: (bron === 'laden' ? 'Die stroom telt tegen wat het laden van vandaag per kWh kostte: uit het net tegen de inkoopprijs van dat kwartier, uit de panelen tegen wat terugleveren had opgebracht.'
+        : bron === 'inkoop' ? 'Vandaag is nog niet geladen; die stroom telt tegen de gemiddelde inkoopprijs van vandaag.'
+        : 'Vandaag is nog niets afgenomen; die stroom telt tegen het tarief van het vaste contract.') +
+        (s && s.voorraad < 0 ? ' Wat die stroom gisteren kostte, weet de plugin niet; daarom de prijs van vandaag.' : '')};
   }
   // 7.6: weergave van de vergelijking. Deze functies maken alleen tekst en HTML (geen DOM), zodat ze los te testen zijn.
   var beOvGeldFmt = new Intl.NumberFormat('nl-NL', {style: 'currency', currency: 'EUR'});
@@ -13968,9 +14145,10 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     var zonder = kwh(za.imp) + ' afname' + (za.exp >= 0.05 ? ', ' + kwh(za.exp) + ' teruglevering' : '');
     if (s) {
       rijen += rij('Met accu betaald · ' + kwh(res.importKwh) + ' afname, ' + kwh(res.exportKwh) + ' teruglevering', beOvKostenTekst(s.betaald));
+      var vp = beOvVoorraadPrijsTekst(s);
       if (accu) rijen += s.voorraad > 0
-        ? rij('Waarvan nog in de accu · ≈ ' + kwh(s.voorraad) + ' × ' + euro(s.prijs, 3), accu)
-        : rij('Plus stroom uit de accu van gisteren · ≈ ' + kwh(-s.voorraad) + ' × ' + euro(s.prijs, 3), accu);
+        ? rij('Accu voller dan om middernacht · ≈ ' + kwh(s.voorraad) + ' × ' + euro(s.prijs, 3) + ' (' + vp.kort + ')', accu)
+        : rij('Accu leger dan om middernacht · ≈ ' + kwh(-s.voorraad) + ' × ' + euro(s.prijs, 3) + ' (' + vp.kort + ')', accu);
       rijen += rij('Kosten van vandaag met accu', beOvKostenTekst(s.kosten), 'known-row') +
         rij('Zonder accu, vast contract · ' + zonder + ' · ' + euro(s.tariefVast, 3) + ' per kWh', beOvKostenTekst(s.vast)) +
         rij('Zonder accu, dynamisch contract' + dynGem, s.dyn === null ? 'prijzen volgen' : beOvKostenTekst(s.dyn)) +
@@ -13980,7 +14158,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         ? 'De accu is nu voller dan om middernacht. Die stroom is vandaag al gekocht, maar wordt pas later gebruikt; daarom telt hij nog niet mee als kosten van vandaag.'
         : 'De accu is nu leger dan om middernacht. Die stroom is gisteren gekocht en vandaag gebruikt; daarom telt hij mee als kosten van vandaag.') +
         (s.prijs < 0 ? ' De accu is geladen uit de panelen toen terugleveren geld kostte; daardoor is de waarde van die stroom negatief.' : '') +
-        ' De inhoud is geschat uit wat er vandaag in en uit de accu ging, niet uit het laadpercentage, en telt tegen wat het laden van vandaag per kWh kostte.');
+        ' ' + ['Het verschil is geschat uit wat er vandaag in en uit de accu ging, niet uit het laadpercentage.', beOvVoorraadKwhZin(za, s), vp.zin].filter(Boolean).join(' '));
     } else {
       rijen += rij('Zonder accu, vast contract · ' + zonder, beOvKostenTekst(za.vast)) + rij('Zonder accu, dynamisch contract' + dynGem, za.dyn === null ? 'prijzen volgen' : beOvKostenTekst(za.dyn));
       uitleg.push(d.reden === 'accu' ? 'In de metingen van vandaag ontbreekt een deel van het accuvermogen; zonder de inhoud van de accu is het verschil niet eerlijk te geven.'
@@ -14174,7 +14352,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         '<p class="help" id="za-wijze"></p></fieldset>' +
       '<fieldset class="za-groep"><legend>Verliesmodel van omvormer en accu</legend><div class="grid settings-grid">' +
         veld('za-idle', 'Stilstandsverbruik van de omvormer (W)', beOvInvoerTekst(c.idleW), 'Wat de omvormer continu verbruikt, ook als er niets gebeurt.') +
-        veld('za-rte', 'Rendement laden en ontladen samen (%)', beOvInvoerTekst(c.rte), 'Van wisselstroom via de accu terug naar wisselstroom, zonder het stilstandsverbruik.') + '</div>' +
+        veld('za-rte', 'Rendement laden en ontladen samen (%)', beOvInvoerTekst(c.rte), 'Van wisselstroom via de accu terug naar wisselstroom, zonder het stilstandsverbruik. 100% min dit rendement is ook het omvormerverlies in Resultaten en bij Resultaat vandaag.') + '</div>' +
         '<p class="help" id="za-controle"></p></fieldset>' +
       '<fieldset class="za-groep"><legend>Startpagina</legend><label style="display:flex;gap:8px;align-items:center"><input id="za-vandaag" type="checkbox"' + (c.vandaag === false ? '' : ' checked') + '>Dagstand met en zonder accu tonen bij “Resultaat vandaag”</label></fieldset>' +
       '</div><div class="za-voet"><p class="help" id="za-voorbeeld" style="margin:0 0 8px" role="status"></p><div class="actions"><button class="primary" type="submit">Opslaan</button><button type="button" id="za-annuleer">Annuleren</button>' +
@@ -15184,6 +15362,7 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
     beArchiefOnderhoud();
     setInterval(beArchiefOnderhoud, 300000);
     beOverzichtStart();
+    startVerliesResultaten();
   }
 
   if (document.body) {

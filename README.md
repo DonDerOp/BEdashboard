@@ -79,6 +79,19 @@ Balans levert sinds 18 november geen volledige onbalansprijzen meer. Versie 6.8 
 
 Je eigen BIDs zijn alleen nog live te zien, in de eerste minuten van een kwartier en met het dashboard open; achteraf ophalen kan niet meer.
 
+## Nieuw in 7.7: omvormerverlies
+
+Bij laden en ontladen gaat energie verloren in de omvormer en de accu. All-in laat zien hoeveel en wat dat kostte, zodat je niet zelf hoeft te rekenen welke spread er nodig was:
+
+- **Resultaten.** De tabel per dag (of per maand) heeft na **Batterij (laden/ontladen)** een kolom **Omvormerverlies**: de verloren kWh met wat die kostten, en daaronder de spread die nodig was om na het verlies nog winst te maken. De tooltip geeft de berekening.
+- **Actueel.** In de popup van **Resultaat vandaag** staat onder Export dezelfde regel voor vandaag tot nu toe.
+- **Berekening.** Verlies = het verliespercentage × wat de accu laadde. Kosten = dat verlies × de gemiddelde inkoopprijs van die dag. Het bedrag zit al in je resultaat en komt er niet bij.
+- **Spread.** De spread is hoeveel de verkoopprijs boven de inkoopprijs moest liggen om na het verlies quitte te spelen, in dezelfde prijzen als de rest van het overzicht. Balans rekent € 0,02 opslag per kWh bij inkoop en € 0,02 bij verkoop; die telt altijd mee:
+  - **Resultaten** gebruikt de gemiddelde prijzen van Balans (incl. btw en opslag). De opslag zit daar al in, dus je kunt de spread direct vergelijken met de twee prijzen in de kolom *Gem. prijs*. Bij 15% verlies en € 0,228 inkoop is dat € 0,040. Op de marktprijs zelf is dat € 0,080: € 0,040 verlies plus € 0,040 opslag. Dat staat in de tooltip.
+  - **Actueel** volgt de schakelaar all-in. All-in: het verschil tussen de all-in prijzen, met opslag en energiebelasting erin. Kaal: het verschil in kale marktprijs, met de opslag van € 0,0165 per kant (zonder btw) erbij.
+  - **Kaal hoger dan all-in?** Dat kan, en het klopt. De all-in prijzen bevatten de opslag al: de all-in inkoopprijs ligt € 0,02 hoger en de all-in verkoopprijs € 0,02 lager dan de markt. Het verschil tussen die twee prijzen telt de opslag dus al mee, en de all-in spread hoeft alleen het verlies te dekken. De kale prijzen hebben geen opslag, dus daar komt die erbij. Een voorbeeld met een inkoopprijs van € 0,314 all-in (€ 0,152 kaal): all-in is de spread € 0,055 tussen de all-in prijzen, kaal is hij € 0,063 tussen de kale marktprijzen. Omgerekend naar dezelfde maat (marktprijs zonder btw) is all-in € 0,079 en kaal € 0,063. All-in is dan het strengst, omdat over de verloren kWh ook energiebelasting en btw betaald worden.
+- **Instellen.** Het verliespercentage is 100% min het **Rendement laden en ontladen samen** onder **Tarieven en verliezen** in Financieel. Standaard is dat 85%, dus 15% verlies; vul bijvoorbeeld 90% in voor een optimistischer schatting. De vergelijking met of zonder accu gebruikt hetzelfde rendement.
+
 ## Nieuw in 7.6: met of zonder accu (bèta)
 
 Financieel heeft een nieuw paneel **Met of zonder accu**. Het laat zien wat hetzelfde huis met dezelfde zonnepanelen zonder accu had gekost, op een vast en op een dynamisch contract, naast wat je met de accu betaalde. Op Actueel staat bij **Resultaat vandaag** hetzelfde oordeel voor vandaag tot nu toe.

@@ -18,7 +18,7 @@ function opzet(allin) {
     localStorage: { get length() { return opslag.size; }, key: i => [...opslag.keys()][i], getItem: k => opslag.get(k) || null,
       setItem: (k, v) => opslag.set(k, v), removeItem: k => opslag.delete(k) },
     KLANT: 'test', beLokalePrijsHistorie: {}, actueelAan: !!allin, BTW: 1.21, EB: 0.11085, OPSLAG: 0.02, ACTUEEL_SALDEERT: true,
-    actueelRijen: [], actueelDagPunten: [], beLivePrijsRows: null };
+    actueelRijen: [], actueelDagPunten: [], beLivePrijsRows: null, actueelDagEnergie: null };
   vm.createContext(c);
   vm.runInContext(cache, c);
   vm.runInContext(tussen('  function beVoegPrijzenSamen(', '  async function beVerwerkBron('), c);

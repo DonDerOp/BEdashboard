@@ -542,14 +542,15 @@ va=c.beOvVandaag(monsters(()=>({l:400,p:0,bo:0})),m0,heleDag,settings({rates:{}}
 // 8b. De dagstand: met accu tegenover zonder accu, met wat er nog in de accu zit tegen kostprijs.
 // Met accu vandaag: 30 kWh afgenomen voor € 6,00 (incl. btw en opslag, zonder EB), 2 kWh teruggeleverd voor € 0,30.
 const zaDag={dekking:1,vast:5,dyn:6,voorraad:10,laad:{}},metDag={imp:30,exp:2,inkoop:6,verkoop:0.3},gem=(6+30*EBB)/30;
-let ds=c.beOvDagstand(zaDag,metDag,settings(),'2026');
-tot(ds.betaald,6+30*EBB-0.3-2*EBB,'betaald: EB over afname, EB terug over gesaldeerde teruglevering');tot(ds.prijs,gem,'zonder laadgegevens: gemiddelde all-in inkoopprijs');
+let ds=c.beOvDagstand(zaDag,Object.assign({},metDag,{imp:0,inkoop:0}),settings(),'2026');assert.equal(ds.prijsBron,'vast');tot(ds.prijs,ds.tariefVast,'niets afgenomen: vast tarief');
+ds=c.beOvDagstand(zaDag,metDag,settings(),'2026');
+tot(ds.betaald,6+30*EBB-0.3-2*EBB,'betaald: EB over afname, EB terug over gesaldeerde teruglevering');tot(ds.prijs,gem,'zonder laadgegevens: gemiddelde all-in inkoopprijs');assert.equal(ds.prijsBron,'inkoop');
 tot(ds.voorraadEur,10*ds.prijs,'tien ingekochte kWh nog in de accu');tot(ds.kosten,ds.betaald-ds.voorraadEur,'kosten van vandaag');
 tot(ds.verschilVast,ds.kosten-5,'t.o.v. vast');tot(ds.verschilDyn,ds.kosten-6,'t.o.v. dynamisch');tot(ds.tariefVast,KAAL+EBB,'tarief');
 // Met laadgegevens: de kostprijs is wat het laden kostte. 20 kWh uit het net in een kwartier van € 0,20, 5 kWh in
 // een kwartier van € 0,40: gemiddeld € 0,24 per ingekochte kWh, niet het daggemiddelde.
 const laadPrijs=ms=>ms===1000?{af:0.20,terug:0.05}:ms===2000?{af:0.40,terug:0.05}:null;
-ds=c.beOvDagstand(Object.assign({},zaDag,{laad:{1000:{ac:20,dc:0},2000:{ac:5,dc:0}}}),metDag,settings(),'2026',laadPrijs);tot(ds.prijs,(20*0.2+5*0.4)/25,'kostprijs van het laden');tot(ds.voorraadEur,10*0.24,'voorraad tegen kostprijs');
+ds=c.beOvDagstand(Object.assign({},zaDag,{laad:{1000:{ac:20,dc:0},2000:{ac:5,dc:0}}}),metDag,settings(),'2026',laadPrijs);tot(ds.prijs,(20*0.2+5*0.4)/25,'kostprijs van het laden');assert.equal(ds.prijsBron,'laden');tot(ds.voorraadEur,10*0.24,'voorraad tegen kostprijs');
 // Lading uit de panelen kost wat terugleveren had opgebracht: 9,5 kWh aan de klemmen bij e = 1 en zon 100% is 9,5 × € 0,05.
 ds=c.beOvDagstand(Object.assign({},zaDag,{laad:{1000:{ac:0,dc:9.5}}}),metDag,settings(),'2026',laadPrijs);tot(ds.prijs,0.05,'zonnelading tegen de terugleverprijs');
 ds=c.beOvDagstand(Object.assign({},zaDag,{laad:{1000:{ac:0,dc:9.5}}}),metDag,settings(null,juist),'2026',laadPrijs);tot(ds.prijs,9.5*0.97*0.05/(9.5/E),'met omzetting: per ingekochte kWh');
@@ -711,7 +712,7 @@ vm.runInContext(between('  var actueelZaPrijs = null','  // Native details onder
 const resDag={bedrag:-15.38,stukken:5,importKwh:40.4,exportKwh:0.8,geprijsdeImportKwh:40.4,geprijsdeExportKwh:0.8,ongeprijsdeImportKwh:0,ongeprijsdeExportKwh:0,resultaatImportEur:15.85,resultaatExportEur:0.47,inkoopEur:11.37,verkoopEur:0.38};
 let balk=nette(c.actueelResultaatHtml(resDag,true,null));
 assert(balk.includes('<span class="be-dag-label">Resultaat vandaag</span>'));assert(balk.includes('40,4 kWh import · 0,8 kWh export'));assert(!balk.includes('Accu vandaag'),'zonder dagstand geen oordeel');assert(!balk.includes('aria-label'),'de samenvatting verbergt de bedragen niet meer');assert(balk.includes('details tonen'));
-const standDuur={za:{imp:32.8,exp:0,meting:'model',deel:false,vast:10.44,dyn:12.46},tot:m0+22.9*uur,jaar:'2026',stand:{betaald:15.38,voorraad:2.0,voorraadEur:0.77,kosten:14.61,vast:10.44,dyn:12.46,verschilVast:4.17,verschilDyn:2.15,tariefVast:0.3183}};
+const standDuur={za:{imp:32.8,exp:0,meting:'model',deel:false,vast:10.44,dyn:12.46},tot:m0+22.9*uur,jaar:'2026',stand:{betaald:15.38,voorraad:2.0,voorraadEur:0.77,prijs:0.385,prijsBron:'laden',kosten:14.61,vast:10.44,dyn:12.46,verschilVast:4.17,verschilDyn:2.15,tariefVast:0.3183}};
 balk=nette(c.actueelResultaatHtml(resDag,true,standDuur));
 assert(balk.includes('<span class="be-dag-label be-dag-accu">Accu vandaag (bèta)</span>'));assert(balk.includes('≈ € 4,20 duurder dan vast</span> · <span style="color:#dc3545">≈ € 2,20 duurder dan dynamisch</span>'),'oordeel in woorden, afgerond op tien cent');
 assert(balk.includes('title="Met accu ben je vandaag tot nu toe ongeveer € 4,20 duurder dan zonder accu met een vast contract, en ongeveer € 2,20 duurder dan zonder accu met een dynamisch contract."'));
@@ -720,11 +721,12 @@ assert(balk.includes('title="Met accu ben je vandaag tot nu toe ongeveer € 4,2
 // Het verschil staat op de regel van het contract zonder accu, gezien vanuit dat contract en tot op de cent: met accu
 // € 14,61 tegenover vast € 10,44 is "vast € 4,17 goedkoper". Alle bedragen staan in de laatste kolom.
 const cel=(naam,midden,eind,klasse)=>{const k=klasse?' '+klasse:'';return '<span class="be-dag-naam'+k+'">'+naam+'</span><span class="be-dag-midden'+k+'">'+midden+'</span><span class="be-dag-eind'+k+'">'+eind+'</span>';};
-for(const stuk of ['<span class="be-dag-popup-kop be-dag-kop2">Met of zonder accu (bèta) · tot 22:54</span>',cel('Met accu betaald','','€ 15,38'),cel('nog in de accu','≈ 2,0 kWh','− € 0,77','be-dag-sub'),cel('Met accu, per saldo','','€ 14,61','be-dag-som'),
+for(const stuk of ['<span class="be-dag-popup-kop be-dag-kop2">Met of zonder accu (bèta) · tot 22:54</span>',cel('Met accu betaald','','€ 15,38'),'>accu voller dan om middernacht</span></span><span class="be-dag-midden be-dag-sub">≈ 2,0 kWh × € 0,385</span><span class="be-dag-eind be-dag-sub">− € 0,77</span>',
+ '<span title="Niet wat er in de accu zit, maar hoeveel voller of leger hij is dan om middernacht. Die stroom telt tegen wat het laden van vandaag per kWh kostte: uit het net tegen de inkoopprijs van dat kwartier, uit de panelen tegen wat terugleveren had opgebracht.">',cel('Met accu, per saldo','','€ 14,61','be-dag-som'),
  cel('Zonder accu, vast','€ 4,17 goedkoper','€ 10,44'),cel('Zonder accu, dynamisch','€ 2,15 goedkoper','€ 12,46'),'<div class="be-dag-tabel"><span class="be-dag-popup-kop">Vandaag · all-in</span>',
  cel('Import','40,4 kWh × € 0,392','<span style="color:#dc3545">− € 15,85</span>'),cel('Export','0,8 kWh × € '+(0.47/0.8).toLocaleString('nl-NL',{minimumFractionDigits:3,maximumFractionDigits:3}),'<span style="color:#198754">+ € 0,47</span>'),
  '<span class="be-dag-links"><a href="#be-energieoverzicht" data-be-za="paneel">Details en uitleg</a></span>'])assert(balk.includes(stuk),'balk bevat: '+stuk);
-for(const weg of ['data-schatting','be-dag-uitleg','voller dan om middernacht','Teruglevering telt','data-be-za="instellingen"','duurder</span><span class="be-dag-eind"'])assert(!balk.includes(weg),'niet in de popup: '+weg);
+for(const weg of ['data-schatting','be-dag-uitleg','De accu is nu voller','Teruglevering telt','data-be-za="instellingen"','duurder</span><span class="be-dag-eind"'])assert(!balk.includes(weg),'niet in de popup: '+weg);
 assert.equal((balk.match(/class="be-dag-tabel"/g)||[]).length,1,'één raster voor beide delen');
 // Goedkoper, gelijk, accu leger dan om middernacht, en een oordeel dat vooral schatting is.
 balk=nette(c.actueelResultaatHtml(resDag,false,Object.assign({},standDuur,{za:Object.assign({},standDuur.za,{exp:1.24,deel:true,meting:'net'}),jaar:'2027',stand:Object.assign({},standDuur.stand,{voorraad:-1.5,voorraadEur:-0.58,kosten:10.13,dyn:10.09,verschilVast:-0.31,verschilDyn:0.04})})));
@@ -733,15 +735,16 @@ assert(balk.includes('<span>≈ € 0,30 goedkoper dan vast</span> · <span>geli
 assert(balk.includes(cel('Zonder accu, vast','€ 0,31 duurder','€ 10,44')),'met accu goedkoper: vast is duurder');assert(balk.includes(cel('Zonder accu, dynamisch','€ 0,04 goedkoper','€ 10,09')));
 // Het verschil komt uit de afgeronde bedragen die ernaast staan: € 16,314 en € 13,486 tonen als 16,31 en 13,49, dus 2,82.
 assert(nette(c.actueelResultaatHtml(resDag,true,Object.assign({},standDuur,{stand:Object.assign({},standDuur.stand,{kosten:16.314,vast:13.486,verschilVast:2.828})}))).includes(cel('Zonder accu, vast','€ 2,82 goedkoper','€ 13,49')));
-assert(balk.includes(cel('uit de accu van gisteren','≈ 1,5 kWh','+ € 0,58','be-dag-sub')));
+assert(balk.includes('>accu leger dan om middernacht</span></span><span class="be-dag-midden be-dag-sub">≈ 1,5 kWh × € 0,385</span><span class="be-dag-eind be-dag-sub">+ € 0,58</span>'));
+assert(balk.includes('Wat die stroom gisteren kostte, weet de plugin niet; daarom de prijs van vandaag."'),'leger: de prijs is die van vandaag');
 // Negatieve kostprijs van de accu-inhoud: het teken volgt het bedrag.
-assert(nette(c.actueelResultaatHtml(resDag,false,Object.assign({},standDuur,{stand:Object.assign({},standDuur.stand,{voorraad:6.4,voorraadEur:-0.21,prijs:-0.033})}))).includes(cel('nog in de accu','≈ 6,4 kWh','+ € 0,21','be-dag-sub')));
+assert(nette(c.actueelResultaatHtml(resDag,false,Object.assign({},standDuur,{stand:Object.assign({},standDuur.stand,{voorraad:6.4,voorraadEur:-0.21,prijs:-0.033})}))).includes('<span class="be-dag-midden be-dag-sub">≈ 6,4 kWh × − € 0,033</span><span class="be-dag-eind be-dag-sub">+ € 0,21</span>'));
 assert(nette(c.actueelResultaatHtml(resDag,false,Object.assign({},standDuur,{stand:Object.assign({},standDuur.stand,{kosten:10.444,verschilVast:0.004})}))).includes(cel('Zonder accu, vast','even duur','€ 10,44')));
 assert(balk.includes('data-schatting="1"'),'de correctie is groter dan het verschil');assert(balk.includes('title="Grotendeels schatting: het verschil in accu-inhoud met middernacht is ≈ 1,5 kWh. Met accu ben je'));assert(balk.includes('even duur als zonder accu met een dynamisch contract'));
 assert(balk.includes('<span class="be-dag-uitleg">Een deel van de metingen ontbreekt.</span>'),'alleen de korte melding');assert(balk.includes('Met of zonder accu (bèta) · all-in · tot 22:54'),'boven kaal, onder altijd all-in: dat staat erbij');assert(!balk.includes('netmeter'));assert(balk.includes('Vandaag · kaal'));
 // Kleine voorraad: gewoon "Met accu". Dynamisch nog zonder prijzen. Met accu nog zonder prijzen.
 balk=nette(c.actueelResultaatHtml(resDag,true,Object.assign({},standDuur,{stand:Object.assign({},standDuur.stand,{voorraad:0.1,voorraadEur:0.04,dyn:null,verschilDyn:null})})));
-assert(balk.includes(cel('Met accu','','€ 14,61','be-dag-som')));assert(!balk.includes('nog in de accu'));assert(balk.includes('<span class="be-dag-wacht">dynamisch: prijzen volgen</span>'));assert(balk.includes(cel('Zonder accu, dynamisch','','<span class="be-dag-wacht">volgt</span>')));
+assert(balk.includes(cel('Met accu','','€ 14,61','be-dag-som')));assert(!balk.includes('om middernacht'));assert(balk.includes('<span class="be-dag-wacht">dynamisch: prijzen volgen</span>'));assert(balk.includes(cel('Zonder accu, dynamisch','','<span class="be-dag-wacht">volgt</span>')));
 assert(!balk.includes(', en ongeveer'),'de volzin noemt alleen wat bekend is');
 balk=nette(c.actueelResultaatHtml(resDag,true,{za:standDuur.za,tot:standDuur.tot,jaar:'2026',stand:null}));
 assert(balk.includes('volgt zodra de prijzen er zijn'));assert(balk.includes('<span class="be-dag-uitleg">Verschil volgt zodra de prijzen er zijn.</span>'));assert(balk.includes(cel('Zonder accu, vast','','€ 10,44')));assert(!balk.includes('Met accu'));
@@ -755,20 +758,33 @@ for(const vorm of [null,standDuur,Object.assign({},standDuur,{stand:null})]){con
 const standVol=Object.assign({},standDuur,{stand:Object.assign({prijs:0.385},standDuur.stand)});
 let vd=nette(c.beOvVandaagHtml({res:resDag,dagstand:standVol,aan:true},true));
 for(const stuk of ['<details id="za-vandaag" style="margin-top:12px" open><summary>Vandaag tot nu toe · tot 22:54</summary>','Met accu betaald · 40,4 kWh afname, 0,8 kWh teruglevering</th><td>€ 15,38</td>',
- 'Waarvan nog in de accu · ≈ 2,0 kWh × € 0,385</th><td>− € 0,77</td>','<tr class="known-row"><th scope="row">Kosten van vandaag met accu</th><td>€ 14,61</td>','Zonder accu, vast contract · 32,8 kWh afname · € 0,318 per kWh</th><td>€ 10,44</td>',
+ 'Accu voller dan om middernacht · ≈ 2,0 kWh × € 0,385 (kostprijs laden vandaag)</th><td>− € 0,77</td>','<tr class="known-row"><th scope="row">Kosten van vandaag met accu</th><td>€ 14,61</td>','Zonder accu, vast contract · 32,8 kWh afname · € 0,318 per kWh</th><td>€ 10,44</td>',
  'Zonder accu, dynamisch contract</th><td>€ 12,46</td>','Met accu ten opzichte van vast</th><td><span class="negative">€ 4,17 duurder</span></td>','Met accu ten opzichte van dynamisch</th><td><span class="negative">€ 2,15 duurder</span></td>',
- 'De accu is nu voller dan om middernacht.','niet uit het laadpercentage','Tussenstand incl. energiebelasting en btw, zonder vaste kosten. Teruglevering telt als gesaldeerd.'])assert(vd.includes(stuk),'vandaag bevat: '+stuk);
+ 'De accu is nu voller dan om middernacht.','niet uit het laadpercentage. Die stroom telt tegen wat het laden van vandaag per kWh kostte','Tussenstand incl. energiebelasting en btw, zonder vaste kosten. Teruglevering telt als gesaldeerd.'])assert(vd.includes(stuk),'vandaag bevat: '+stuk);
 assert(!vd.includes('Geplande inkoop'),'zonder geplande kwartieren geen tweede tabel');assert(!/NaN|undefined|Infinity/.test(vd));
 assert(nette(c.beOvVandaagHtml({res:resDag,dagstand:standVol,aan:true},false)).includes('<details id="za-vandaag" style="margin-top:12px"><summary>'),'dichtgeklapt blijft dicht');
 assert.equal(c.beOvVandaagHtml(null,true),'');assert.equal(c.beOvVandaagHtml({res:resDag,dagstand:null,aan:true},true),'');
 // Accu leger, 2027, panelen buiten de omvormer, metingen ontbreken.
 vd=nette(c.beOvVandaagHtml({res:resDag,aan:false,dagstand:Object.assign({},standDuur,{za:Object.assign({},standDuur.za,{exp:1.24,deel:true,meting:'net'}),jaar:'2027',stand:Object.assign({},standDuur.stand,{prijs:0.385,voorraad:-1.5,voorraadEur:-0.58,verschilVast:-0.31,verschilDyn:0.04})})},true));
-for(const stuk of ['Plus stroom uit de accu van gisteren · ≈ 1,5 kWh × € 0,385</th><td>+ € 0,58</td>','32,8 kWh afname, 1,2 kWh teruglevering','<span class="positive">€ 0,31 goedkoper</span>','De accu is nu leger dan om middernacht.',
+for(const stuk of ['Accu leger dan om middernacht · ≈ 1,5 kWh × € 0,385 (kostprijs laden vandaag)</th><td>+ € 0,58</td>','daarom de prijs van vandaag.','32,8 kWh afname, 1,2 kWh teruglevering','<span class="positive">€ 0,31 goedkoper</span>','De accu is nu leger dan om middernacht.',
  'Zonder accu is geschat uit netmeter − accu − verlies.','Een deel van de metingen van vandaag ontbreekt.'])assert(vd.includes(stuk),'vandaag bevat: '+stuk);
 assert(!vd.includes('Teruglevering telt als gesaldeerd'),'vanaf 2027 niet meer');
 // Negatieve kostprijs: het teken volgt het bedrag.
 vd=nette(c.beOvVandaagHtml({res:resDag,aan:true,dagstand:Object.assign({},standDuur,{stand:Object.assign({},standDuur.stand,{voorraad:6.4,voorraadEur:-0.21,prijs:-0.033})})},true));
-assert(vd.includes('Waarvan nog in de accu · ≈ 6,4 kWh × − € 0,033</th><td>+ € 0,21</td>'),'geen "− € -0,21"');assert(!vd.includes('€ -'));assert(vd.includes('toen terugleveren geld kostte'));
+assert(vd.includes('Accu voller dan om middernacht · ≈ 6,4 kWh × − € 0,033 (kostprijs laden vandaag)</th><td>+ € 0,21</td>'),'geen "− € -0,21"');
+// 7.7: waar de kWh vandaan komen (laden en ontladen aan de accu, omgerekend), in de popup en in Financieel.
+const metTellers=Object.assign({},standDuur,{za:Object.assign({},standDuur.za,{laden:22.1,ontladen:15.1}),stand:Object.assign({},standDuur.stand,{voorraad:6.9,voorraadEur:2.17})});
+const kwhZin='Sinds middernacht 22,1 kWh geladen en 15,1 kWh ontladen, gemeten aan de accu. Omgerekend naar stroom van het net (met het rendement uit Tarieven en verliezen) is de accu ≈ 6,9 kWh voller. Wat je netto van het net nam (import − export), ging ook naar je eigen verbruik en naar verliezen; dat is dus meer.';
+assert(nette(c.actueelResultaatHtml(resDag,true,metTellers)).includes('middernacht. '+kwhZin+' Die stroom telt tegen'),'popup: kWh-zin in de tooltip');
+assert(nette(c.beOvVandaagHtml({res:resDag,dagstand:metTellers,aan:true},true)).includes('niet uit het laadpercentage. '+kwhZin+' Die stroom telt tegen'),'Financieel: kWh-zin in de uitleg');
+assert(c.beOvVoorraadKwhZin(Object.assign({},metTellers.za,{laden:5,ontladen:9}),{voorraad:-4.3}).includes('≈ 4,3 kWh leger.'));
+assert.equal(c.beOvVoorraadKwhZin(standDuur.za,metTellers.stand),'','zonder tellers geen zin');
+assert(!/  /.test(nette(c.actueelResultaatHtml(resDag,true,standDuur)).replace(/> </g,'')),'geen dubbele spatie zonder tellers');
+// 7.7: de prijs van het verschil in accu-inhoud zegt waar hij vandaan komt.
+assert.equal(c.beOvVoorraadPrijsTekst({prijsBron:'inkoop',voorraad:1}).kort,'gem. inkoopprijs vandaag');
+assert.equal(c.beOvVoorraadPrijsTekst({prijsBron:'vast',voorraad:1}).kort,'vast tarief');
+assert(c.beOvVoorraadPrijsTekst({prijsBron:'inkoop',voorraad:-1}).zin.startsWith('Vandaag is nog niet geladen; die stroom telt tegen de gemiddelde inkoopprijs van vandaag. Wat die stroom gisteren kostte'));
+assert(!c.beOvVoorraadPrijsTekst({prijsBron:'laden',voorraad:1}).zin.includes('gisteren'));assert(!vd.includes('€ -'));assert(vd.includes('toen terugleveren geld kostte'));
 // Geen stand: de reden, en alleen wat bekend is.
 vd=nette(c.beOvVandaagHtml({res:resDag,aan:true,dagstand:Object.assign({},standDuur,{stand:null,reden:'accu'})},true));
 assert(vd.includes('ontbreekt een deel van het accuvermogen'));assert(vd.includes('Zonder accu, vast contract · 32,8 kWh afname</th><td>€ 10,44</td>'));assert(!vd.includes('Met accu betaald'));
