@@ -4,7 +4,7 @@ new vm.Script(full);
 const meta=fs.readFileSync(root+'Balansenergie-All-in.meta.js','utf8');
 assert.equal(meta,full.slice(0,full.indexOf('// ==/UserScript==')+'// ==/UserScript=='.length)+'\n');
 assert.match(meta,/@namespace\s+paq\.balansenergie\n/);
-assert.match(meta,/@version\s+7\.6\n/);
+assert.match(meta,/@version\s+7\.7\n/);
 const previous=fs.readFileSync(root+'tests/fixtures/Balansenergie-All-in-v6.3.2.user.js','utf8');
 assert.match(meta,/^\/\/ @name\s+Balansenergie All-in$/m,'permanent version-independent name');
 assert.equal(meta.match(/^\/\/ @namespace\s+(.+)$/m)[1],previous.match(/^\/\/ @namespace\s+(.+)$/m)[1]);

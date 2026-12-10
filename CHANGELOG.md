@@ -1,5 +1,11 @@
 # Changelog
 
+## 7.7 — 10 december 2026
+
+- Nieuw: omvormerverlies. In Resultaten staat na "Batterij (laden/ontladen)" een kolom met hoeveel energie bij laden en ontladen verloren ging, wat dat kostte en welke spread er nodig was om na het verlies nog winst te maken. In de popup van "Resultaat vandaag" staat dezelfde regel voor vandaag. Het verlies is 100% min het "Rendement laden en ontladen samen" bij Tarieven en verliezen (standaard 85%, dus 15% verlies).
+- De spread staat in dezelfde prijzen als de rest van het overzicht en telt de opslag van Balans mee (€ 0,02 bij inkoop en € 0,02 bij verkoop). In all-in prijzen en in de gemiddelde prijzen van Resultaten zit die opslag al; de tooltip geeft ook de spread op de marktprijs, met de € 0,04 erbij. Daardoor kan de spread in de stand kaal hoger lijken dan all-in; omgerekend naar dezelfde maat is all-in het strengst, omdat over de verloren kWh ook energiebelasting en btw betaald worden.
+- "Nog in de accu" heet nu "accu voller (of leger) dan om middernacht", met kWh × prijs. De tooltip noemt hoeveel er sinds middernacht geladen en ontladen is en waar de prijs vandaan komt. Het is het verschil met middernacht, niet de inhoud van de accu, en de prijs is die van vandaag.
+
 ## 7.6 — 9 december 2026
 
 - Nieuw (bèta): paneel "Met of zonder accu" in Financieel. Wat hetzelfde huis met dezelfde zonnepanelen zonder accu had gekost op een vast en op een dynamisch contract, naast de kosten met accu: drie kolommen over dezelfde dagen, een grafiek, de opbouw van de bedragen, een tabel per dag, de berekening per kwartier (kWh × prijs) en een CSV. Tarieven en het verliesmodel van omvormer en accu stel je in bij "Tarieven en verliezen".

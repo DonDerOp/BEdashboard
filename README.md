@@ -16,7 +16,7 @@ Financieel overzicht, aanvullende prijzen en een eigen SOC-berekening voor het B
 - **Eigen risico.** Je gebruikt de plugin op eigen risico. De makers zijn niet aansprakelijk voor schade, kosten of gemiste opbrengsten door het gebruik ervan.
 - **Jouw gegevens.** De plugin draait in je eigen browser en stuurt niets naar de makers. Prijzen en marktgegevens haalt hij op bij Nord Pool, EnergyZero, Tenergy en, met je eigen sleutel, TenneT. Het userscript kijkt daarnaast op GitHub of er een nieuwe versie is.
 
-## Installeren — versie 7.6 (stabiel)
+## Installeren — versie 7.7 (stabiel)
 
 De makkelijkste manier is het userscript met Tampermonkey: dat werkt zichzelf daarna bij. Gebruik één variant tegelijk (userscript óf extensie).
 
