@@ -579,3 +579,152 @@ Requested by the maintainer on 10-12-2026 (announced in GitHub Discussions). Dec
   with the efficiency (`voorraad = (laden − ontladen / 0.965) / e`); it is in the popup tooltip and in Financieel.
 - The spread line names its unit ("incl. btw en opslag", "all-in, incl. opslag", "kaal, incl. opslag"); the tooltip of the
   loss line says whether its price is all-in (incl. VAT, surcharge and energy tax) or bare (market price without them).
+
+## Version 7.8 — rate limit on current-history, price updates as deltas, the 24-hour price tiles
+
+Reported by the maintainer on 16-12-2026 ("an update to the dashboard broke all sorts of things, the forecast too").
+Observed live that evening on one installation; treat it as that. The maintainer decided the same evening that 7.8
+is this fix plus the tiles below, and that the work planned as 7.8 moves to 7.9.
+
+### What Balans changed
+
+- `current-history/api` answers HTTP 429 with `{"error": "history_rate_limited", "retryAfter": n}` and a `Retry-After`
+  header above about three requests per minute, counted over all tabs together (three accepted requests within 47 s,
+  the next one refused with `Retry-After: 1`; refused requests did not seem to count). Requests with and without
+  `sync` share that count: Balans' own page gets the 429 too. On top of it there is a general limit of 100 requests
+  per minute for all APIs together (`x-ratelimit-limit`, `x-ratelimit-remaining`, `x-ratelimit-reset` in every
+  answer). The history limit itself is not in any header.
+- Balans' own Actueel page requests it with `sync=1`: first without a range (answer: the last six hours and a
+  `cursor`), then with `cursor`, `start` and `end` (answer: only the changes; `replaceFrom` and `replaceThrough` bound
+  the period the returned `rows` and `priceSamples` replace, about the last half hour; an empty update has
+  `replaceFrom` after `replaceThrough`). A zoom change is a full request for that range. It handles 429 itself
+  (`Retry-After`, between 1 and 60 s) and passes a `URL` object to `fetch`. Live values come over a websocket
+  (`/ws/livedata/`, MessagePack). While loading the page made three to four of these requests within half a minute,
+  after that one or two per minute: the page alone is at the limit.
+- A plain request with `start` and `end` still returns the rows of that range, at most 25 hours back: 2,529 rows for
+  25 hours (median spacing 16 s) and about 2 s spacing for one hour, so the same period comes back with other
+  timestamps later. Keys: `rows`, `priceSamples`, `latest`, `availableStart`, `availableEnd`, `start`, `end`,
+  `resolutionMs`, `cursor`, `lastMeasurement`.
+- `current-prices/api`: the page sends `sync=1`, `installation` and, after its first answer, `revision`. With a
+  revision the answer holds `quarterUpdates` (`{start, price, discovery, activated, plans}`, `price` being the row as
+  in `prices`) and `removedQuarters` instead of `prices`, `afrrDiscovery`, `afrrEventIsps` and `dayAheadPlans`; the page
+  merges them (`applyPriceUpdate` in `current_prices.js`). The header `X-Price-Refresh-After` says when to ask again.
+  A request without `sync` still returns the full list.
+- `forecast_api` was unchanged that evening (it carried `soc_p10/p50/p90` and `day_ahead_plans`).
+- New on Actueel: a block "Prijzen afgelopen 24 uur" (`#current-day-prices`, `price-summary/api`). Its answer is
+  `averageImport`, `averageExport`, `matchedDirection`, `matchedPrice`, `cheapestImportForExport`, `matchedKwh`,
+  `highestExport`, `lowestImport`, `importKwh`, `exportKwh`; the prices are bare and rounded to whole cents by the
+  server (0.13, 0.2, 0.11).
+
+### What broke
+
+- Until 7.7 the plugin requested `current-history` itself from three places: the Coulomb counter every 15 s on every
+  page, the day result every 30 s on Actueel and the archive every five minutes. That alone exceeded the limit, so
+  Balans' own chart stayed empty ("Geen meting bekend") and the plugin's day totals, day result and Coulomb counter
+  got nothing.
+- Every 429 also set `be_api_retry_until`, and `beApiFetch` then answered every API request with a 429 of its own,
+  including Balans' own price requests and `forecast_api`: no price labels, no forecast overlay.
+
+### The fix: `BEHistorie`
+
+- It is the only way to `current-history`. A request from Balans' page (with `sync` or `cursor`) passes through
+  unchanged and is read along. A request from the plugin is answered from memory while that covers the requested
+  range (its end may be 60 s old, or 100 s while Balans' own refresh is running). The callers are unchanged and keep
+  asking for their own range; their abort signal is ignored.
+- Otherwise one own request goes out, at most one per 30 s over all tabs (`be_hist_verzoeken_v1` counts the requests
+  of the last minute, Balans' own included) and only from a visible tab. A caller whose start is not covered at all
+  may use the third slot of the minute, and gets one retry exactly when the `Retry-After` of a refusal ends; a caller
+  that only wants a fresher end leaves one slot per minute to Balans. Callers that arrive before the request is sent
+  share it, from the earliest start asked. On Actueel a request for an uncovered start fetches the whole 25 hours;
+  otherwise it continues five minutes before where the covered part ends. On Actueel Balans' own chart goes first:
+  an own request waits for the page's first answer, at most 20 s after loading (`EERST_BALANS`).
+- A caller waits at most 20 s for a slot (8 s for a request of Balans that is under way); after that it gets what
+  there is if that is at most five minutes old (`beHistorie: 'verouderd'`), else a 429 with the waiting time.
+- A full answer replaces what was held for its range (the source thins older rows); a delta replaces
+  `replaceFrom`..`replaceThrough` and extends the covered range. For an own request the range asked counts as
+  covered, whatever `start` and `end` the answer names: asking again would not help. An `end` within five minutes of
+  now counts as now.
+- The memory is also kept in IndexedDB (`be-historie-v1`, per installation, rows of the last 26 hours): two seconds
+  after the first answer, then every five minutes and when the page is hidden or left. The next page or a second tab
+  starts from it, so on Actueel what Balans fetches itself is usually enough. This is what makes the day totals
+  appear without an own request; without it the own request kept losing against the page's own requests.
+- A 429 on the history sets `be_hist_wacht_tot_v1`, no longer `be_api_retry_until`.
+- `window.BEHistorie.status()` gives a version number, counts and ages for checking; `window.BEDagTegels.status()`
+  gives the bare outcome of the last tile calculation.
+- `window.fetch` is now always wrapped (it used to be skipped when the installation id was unknown at start, and the
+  Coulomb counter then went straight to the network). Without an id only `current-history` goes through the plugin.
+  The wrapper recognises a `URL` object; its price observer skips answers without `prices`. As a side effect Balans'
+  own full price answer now reaches `beOntvangLivePrijzen` as well.
+
+### Price deltas
+
+- `beOnbalansResponse` fills the price rows inside `quarterUpdates` like a full list, for requests from the page
+  (`sync`). `beNatievePrijzen` mirrors what the page holds (set by the page's full answer; before that only the rows
+  in the delta are filled and nothing is added).
+- The provisional row of the running quarter that the plugin adds when Balans has none is sent again with every
+  delta, together with the `discovery`, `activated` and `plans` the page already had for that quarter (a delta
+  replaces those), and is removed with `price: null` once the quarter is over and Balans still has no row.
+- A row the page already holds is sent again when the fill changes it (a provisional cache price became final, or a
+  price arrived later); under full answers every refresh did that.
+- A `quarterUpdates` entry with a price row was not seen live (the deltas observed were empty); its shape is taken
+  from Balans' page script.
+
+### "Prijzen afgelopen 24 uur" (maintainer's requests, 16-12-2026)
+
+- The tiles follow the all-in switch. Because Balans' figures are rounded to cents, the plugin computes the same
+  tiles itself over the last 24 hours from the grid power per quarter (`BEHistorie`) and the quarter prices Actueel
+  already has (`actueelRijen`; a planned quarter with import above the plan uses the weighted price of
+  `actueelProjectieBereken`). `beDagTegelsReken` works in bare prices; showing converts with `actueelAllin`, which is
+  exact for averages, medians and extremes because all-in is a fixed conversion per kWh.
+- Balans' own elements are left alone: they are hidden (`data-be-dp-weg`) and the plugin puts its own next to them
+  (`data-be-dp`). The plugin shows its own figures in both switch positions, with three decimals, and names Balans'
+  rounded figure in the tooltip. Without a complete 24 hours (less than 90% measured or more than 10% of the energy
+  without a price) Balans' tiles stay; in the all-in position their rounded prices are then converted and shown with ≈.
+- Averages and medians are weighted by kWh (maintainer asked for the medians). Lowest import and highest export price
+  only count quarters with at least 0.10 kWh (`BE_DAGTEGEL_DREMPEL`), the limit Balans names in the tooltip of those tiles. "Inkoopprijs verkochte stroom" is read as the
+  cheapest imported kWh up to the exported volume (the other way round with more export than import); how Balans
+  computes `cheapestImportForExport` is not known, and when Balans names the other direction its figure is used.
+- Tile "Verliezen" (`beDagTegelsVerlies`): loss in kWh = (100% − `compare.rte`) of what the battery charged in the
+  24 hours, as the 7.7 loss line; its cost = those kWh × the average charge price (charging from the grid at that
+  quarter's import price, from solar at its export price). The 7.7 popup line prices the loss at the average import
+  price of all import; this tile uses the charge price on purpose. A first test build also showed what the trade
+  yielded and the net ("handel + € 1,19 · netto + € 0,42"); the maintainer found that line impossible to understand
+  and had it removed the same evening. Do not bring it back in that form.
+- The two median tiles name the kWh they are taken over (the priced import and export), like the averages
+  (maintainer's request).
+- Planned day-ahead quarters count at the dynamic price (Balans' own, or the EPEX fill when Balans gives none) and
+  import above the plan at the aFRR or imbalance price, exactly as in "Resultaat vandaag"; export counts at the
+  imbalance or aFRR price.
+- In the first three tiles Balans' value is a `span` inside the `dd`, in highest and lowest the `dd` itself; the
+  plugin's element is of the same kind and sits directly before it.
+- Seen live on 16-12-2026 in both switch positions: bare 0.127 / 0.200 / 0.109 / 0.215 / 0.111 next to Balans' 0.13 /
+  0.20 / 0.11 / 0.22 / 0.11; Balans' import volume was about 2 kWh lower while the battery charged at 13 kW, so its
+  figure seems to run a few minutes behind.
+- `tests/dag-tegels.cjs` covers the calculation. The part that writes the tiles has no automated test.
+
+### Review and tests
+
+- An agent without context reviewed the first version of the fix (16-12-2026). Fixed afterwards: the EPEX price on
+  the re-sent provisional row, rows the page holds that were never refilled, a delta before a full answer, starvation
+  of own requests next to the page's own, coverage that trusted the answer's `start` and `end`, waiting without a
+  time limit on a request of Balans, callers with different starts in one round. Left as it is: nobody reads
+  `beHistorie: 'verouderd'`, so day totals can be up to five minutes behind without a mark; coverage may start up to
+  five minutes late (`SPELING`); a request for a range older than 25 hours gets an empty answer without asking.
+- Tests: `tests/historie-bron.cjs` (also through `beApiFetch`, with a fake IndexedDB), `tests/prijs-wijzigingen.cjs`
+  and `tests/dag-tegels.cjs`, all against the userscript itself. `sync-extension` applies the whole uncommitted diff:
+  reset `extension/chrome/content.js` to HEAD before running it a second time.
+
+### Seen live with the fix (16-12-2026, test build)
+
+- Actueel loaded with one request of Balans and none of the plugin once IndexedDB held the day; chart, price labels,
+  day totals, day result and the forecast overlay were back. Historie, Voorspelling, Resultaten, Financieel and the
+  Fact(uur)checker opened without errors.
+- With a second Actueel tab open, Balans' own chart stayed empty for more than a minute ("Historie vernieuwt over
+  … s"): the two pages together exceed the limit.
+
+### Not changed, not known
+
+- The plugin still requests `current-prices` itself every 15 s on Actueel. If Balans limits that API too, the same
+  approach applies: read the page's own answers along.
+- A dashboard tab that still runs an older version keeps using up the limit for the other tabs until it is reloaded.
+- Two visible Actueel tabs make Balans' own page hit the limit by itself; the plugin cannot change that.

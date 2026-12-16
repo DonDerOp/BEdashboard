@@ -2256,11 +2256,343 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   };
 
   var beNativeFetch = window.fetch.bind(window);
+  /* 7.8 — één bron voor current-history.
+   * Waargenomen op 16-12-2026 op één installatie: Balans beantwoordt current-history/api boven ongeveer drie
+   * aanvragen per minuut met HTTP 429 ({"error": "history_rate_limited"}, Retry-After), geteld over alle
+   * tabbladen samen. De eigen pagina vraagt eerst de laatste zes uur op (sync=1) en daarna elke minuut alleen
+   * de wijzigingen (cursor; replaceFrom en replaceThrough begrenzen het tijdvak dat de meegestuurde rijen
+   * vervangen). De live meting komt via een websocket. Tot en met 7.7 vroeg de plugin de bron zelf op vanaf
+   * drie plekken (Coulombtelling elke 15 s op elke pagina, het dagresultaat elke 30 s, het archief elke vijf
+   * minuten): samen ver boven die grens, waardoor ook Balans' eigen grafiek leeg bleef.
+   * Nu loopt elke aanvraag via BEHistorie:
+   *  - een aanvraag van Balans zelf (met sync of cursor) gaat ongewijzigd door; het antwoord wordt meegelezen;
+   *  - een aanvraag van de plugin wordt uit het geheugen beantwoord zolang dat het gevraagde tijdvak dekt. Het
+   *    geheugen staat ook in IndexedDB, zodat een volgende pagina ermee begint (zie metDb);
+   *  - alleen anders gaat er één eigen aanvraag uit: hooguit één per EIGEN_TUSSENTIJD over alle tabbladen samen en
+   *    alleen in een zichtbaar tabblad. Op Actueel gaat Balans' eigen grafiek voor (EERST_BALANS). Wie alleen een
+   *    verser eind wil, laat één aanvraag per minuut over voor Balans; wie het begin van zijn tijdvak nog mist,
+   *    mag ook de derde gebruiken (eigenWacht). Lukt het niet, dan krijgt de aanroeper wat er is (hooguit OUD_MAX
+   *    oud) of HTTP 429.
+   * Een 429 op de historie zet be_api_retry_until niet meer: de andere API's hebben er niets mee te maken.
+   * Naast deze grens geldt er een algemene van 100 aanvragen per minuut voor alle API's samen
+   * (x-ratelimit-limit, -remaining en -reset in elk antwoord); de historie heeft dus een eigen, lagere grens. */
+  var BEHistorie = (function () {
+    var PAD = '/customer/current-history/api/';
+    var VENSTER = 25 * 3600000;          // zo ver terug levert de bron
+    var MINUUT = 60000, MAX_PER_MINUUT = 3;
+    var EIGEN_TUSSENTIJD = 30000;        // tussen twee eigen aanvragen
+    var VERS_EIGEN = 60000;              // zo oud mag het eind van de dekking zijn zonder Balans' eigen verversing
+    var VERS_NATIEF = 100000;            // en met: die komt elke minuut
+    var NATIEF_ACTIEF = 150000;          // zo lang na een aanvraag van Balans rekenen we op de volgende
+    var OUD_MAX = 300000;                // ouder dan dit geven we niet meer als antwoord
+    var MAX_WACHT = 20000;               // langer wacht een aanroeper niet op een vrije plek
+    var NATIEF_WACHT = 8000;             // en zo lang op een aanvraag van Balans die onderweg is
+    var EERST_BALANS = 20000;            // zo lang na het laden gaat op Actueel Balans' eigen grafiek voor
+    var SPELING = 300000;                // de bron begint zelden precies op het gevraagde begin
+    var TELLER = 'be_hist_verzoeken_v1', WACHT = 'be_hist_wacht_tot_v1';
+    var DB_NAAM = 'be-historie-v1', BEWAAR_TUSSEN = 300000;
+    var winkels = {};
+    function klok() { return Date.now(); }
+    var GESTART = klok();
+    function opActueel() { return typeof isActueelPagina === 'function' && isActueelPagina(); }
+    function winkel(id) {
+      var w = winkels[id];
+      if (w) return w;
+      w = winkels[id] = { rijen: new Map(), monsters: new Map(), latest: null, dekking: [], lijst: null, natiefOp: 0, natiefGoed: 0, natief: null, eigen: null,
+        wens: 0, verzonden: false, hersteld: null, bewaardOp: 0, bewaarTimer: null };
+      w.hersteld = leesBewaard(id).then(function (b) { herstel(w, b); }).catch(function () {});
+      return w;
+    }
+    /* Het geheugen overleeft het laden van een pagina niet, en Balans' eigen pagina doet bij het laden zelf al drie
+     * tot vier aanvragen in een halve minuut (gezien op 16-12-2026): een eigen aanvraag voor de rest van de dag
+     * verliest het daar dan van. Daarom staat het geheugen ook in IndexedDB (alleen in deze browser): elke vijf
+     * minuten en bij het verlaten van de pagina. Een volgende pagina of een tweede tabblad begint daarmee en heeft
+     * meestal genoeg aan wat Balans zelf ophaalt. */
+    function metDb(soort, werk) {
+      return new Promise(function (ok, mis) {
+        if (typeof indexedDB === 'undefined') { mis(new Error('geen IndexedDB')); return; }
+        var open = indexedDB.open(DB_NAAM, 1);
+        open.onupgradeneeded = function () { open.result.createObjectStore('installaties'); };
+        open.onerror = open.onblocked = function () { mis(open.error || new Error('IndexedDB niet beschikbaar')); };
+        open.onsuccess = function () {
+          var db = open.result, uit;
+          try {
+            var tx = db.transaction('installaties', soort), vraag = werk(tx.objectStore('installaties'));
+            vraag.onsuccess = function () { uit = vraag.result; };
+            tx.oncomplete = function () { db.close(); ok(uit); };
+            tx.onerror = tx.onabort = function () { db.close(); mis(tx.error || new Error('IndexedDB-transactie afgebroken')); };
+          } catch (e) { db.close(); mis(e); }
+        };
+      });
+    }
+    function leesBewaard(id) { return metDb('readonly', function (o) { return o.get(id); }); }
+    function bewaarNu(id) {
+      var w = winkels[id];
+      if (!w || !w.dekking.length) return;
+      clearTimeout(w.bewaarTimer); w.bewaarTimer = null;
+      w.bewaardOp = klok();
+      var data = { op: w.bewaardOp, rijen: Array.from(w.rijen.values()), monsters: Array.from(w.monsters.entries()),
+        dekking: w.dekking.map(function (d) { return { van: d.van, tot: d.tot }; }) };
+      metDb('readwrite', function (o) { return o.put(data, id); }).catch(function () {});
+    }
+    function bewaarLater(id) {
+      var w = winkels[id];
+      if (!w || w.bewaarTimer) return;
+      w.bewaarTimer = setTimeout(function () { w.bewaarTimer = null; bewaarNu(id); }, Math.max(2000, w.bewaardOp + BEWAAR_TUSSEN - klok()));
+    }
+    function bewaarAlles() { Object.keys(winkels).forEach(bewaarNu); }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') window.addEventListener('pagehide', bewaarAlles);
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', function () { if (document.hidden) bewaarAlles(); });
+    }
+    // Wat bewaard was, vult aan wat deze pagina nog niet zelf heeft; wat deze pagina al ontving is nieuwer en blijft.
+    function herstel(w, b) {
+      if (!b || !Array.isArray(b.rijen) || !Array.isArray(b.dekking)) return;
+      var t = klok(), grens = t - VENSTER - 3600000;
+      function vrij(x) { return x >= grens && x <= t && !w.dekking.some(function (d) { return x >= d.van && x <= d.tot; }); }
+      b.rijen.forEach(function (r) { if (r && Number.isFinite(r.t) && vrij(r.t)) w.rijen.set(r.t, r); });
+      (Array.isArray(b.monsters) ? b.monsters : []).forEach(function (m) {
+        if (Array.isArray(m) && Number.isFinite(m[0]) && Number.isFinite(m[1]) && vrij(m[0])) w.monsters.set(m[0], m[1]);
+      });
+      b.dekking.forEach(function (d) {
+        if (d && Number.isFinite(d.van) && Number.isFinite(d.tot) && d.tot > grens) dek(w, Math.max(d.van, grens), Math.min(d.tot, t));
+      });
+      w.lijst = null;
+    }
+    // De aanvragen van de laatste minuut, van alle tabbladen: {t, e} met e = 1 voor een eigen aanvraag.
+    function leesTeller() {
+      var t = klok(), lijst = [];
+      try { lijst = JSON.parse(localStorage.getItem(TELLER) || '[]'); } catch (e) {}
+      return (Array.isArray(lijst) ? lijst : []).filter(function (x) { return x && Number.isFinite(x.t) && x.t <= t && t - x.t < MINUUT; })
+        .sort(function (a, b) { return a.t - b.t; });
+    }
+    function tel(eigen) {
+      var lijst = leesTeller();
+      lijst.push({ t: klok(), e: eigen ? 1 : 0 });
+      try { localStorage.setItem(TELLER, JSON.stringify(lijst)); } catch (e) {}
+    }
+    function wachtTot() { try { return Number(localStorage.getItem(WACHT)) || 0; } catch (e) { return 0; } }
+    // Zoals Balans' eigen pagina: Retry-After in seconden, tussen 1 en 60. Geeft de wachttijd in ms.
+    function zetWacht(r) {
+      var s = Math.min(60, Math.max(1, Number(r && r.headers && r.headers.get('Retry-After')) || 60));
+      try { localStorage.setItem(WACHT, String(Math.max(wachtTot(), klok() + s * 1000))); } catch (e) {}
+      return s * 1000;
+    }
+    // Hoe lang een eigen aanvraag nog moet wachten; 0 = mag nu. dringend: de aanroeper heeft het begin van zijn
+    // tijdvak nog helemaal niet. Dan mag ook de laatste plek van de minuut gebruikt worden: Balans' pagina wacht
+    // bij een 429 zelf de Retry-After af, terwijl dagtotalen en dagresultaat zonder die ene aanvraag leeg blijven.
+    // Anders blijft er één plek per minuut over voor Balans zelf.
+    function eigenWacht(dringend) {
+      var t = klok(), w = wachtTot() - t;
+      if (w > 0) return w;
+      var lijst = leesTeller(), laatsteEigen = 0;
+      lijst.forEach(function (x) { if (x.e) laatsteEigen = x.t; });
+      if (laatsteEigen && t - laatsteEigen < EIGEN_TUSSENTIJD) return EIGEN_TUSSENTIJD - (t - laatsteEigen);
+      var vrij = dringend ? MAX_PER_MINUUT : MAX_PER_MINUUT - 1;
+      if (lijst.length >= vrij) return lijst[lijst.length - vrij].t + MINUUT - t;
+      return 0;
+    }
+    function dek(w, a, b) {
+      if (!(b > a)) return;
+      var nieuw = { van: a, tot: b }, uit = [];
+      w.dekking.forEach(function (d) {
+        if (d.tot < nieuw.van || d.van > nieuw.tot) uit.push(d);
+        else { nieuw.van = Math.min(nieuw.van, d.van); nieuw.tot = Math.max(nieuw.tot, d.tot); }
+      });
+      uit.push(nieuw);
+      w.dekking = uit.sort(function (x, y) { return x.van - y.van; });
+    }
+    function gedekt(w, a, b) {
+      return w.dekking.some(function (d) { return d.van <= a + SPELING && d.tot >= b; });
+    }
+    // Is er vanaf a al iets? (Het eind mag dan verouderd zijn.)
+    function beginGedekt(w, a) {
+      return w.dekking.some(function (d) { return d.van <= a + SPELING && d.tot > a; });
+    }
+    function wis(w, a, b) {
+      w.rijen.forEach(function (r, k) { if (k >= a && k <= b) w.rijen.delete(k); });
+      w.monsters.forEach(function (y, k) { if (k >= a && k <= b) w.monsters.delete(k); });
+    }
+    // Neemt een antwoord van de bron op; van en tot zijn het gevraagde tijdvak. Een volledig antwoord vervangt wat
+    // er voor dat tijdvak was: de bron dunt oudere metingen uit, dus de tijdstippen verschuiven. Bij een eigen
+    // aanvraag (gevraagd) geldt het gevraagde tijdvak als gedekt, wat het antwoord ook als start en end noemt:
+    // levert de bron minder (korter bewaard, een klok die afwijkt), dan helpt opnieuw vragen niet.
+    function neem(id, j, van, tot, gevraagd) {
+      if (!j || !Array.isArray(j.rows)) return false;
+      var w = winkel(id), t = klok();
+      var deel = Number.isFinite(j.replaceFrom), leeg = !(j.replaceThrough >= j.replaceFrom);
+      var a = gevraagd || !Number.isFinite(j.start) ? van : j.start;
+      // Een eind dat vlak bij nu ligt is "tot nu": de klok van de bron loopt niet precies gelijk met de onze.
+      var b = gevraagd || !Number.isFinite(j.end) || Math.abs(j.end - t) < SPELING ? Math.min(tot, t) : Math.min(j.end, t);
+      if (deel) { if (!leeg) wis(w, j.replaceFrom, j.replaceThrough); }
+      else if (b > a) wis(w, a, b);
+      j.rows.forEach(function (r) { if (r && Number.isFinite(r.t)) w.rijen.set(r.t, r); });
+      (Array.isArray(j.priceSamples) ? j.priceSamples : []).forEach(function (p) {
+        if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) w.monsters.set(p.x, p.y);
+      });
+      if (j.latest && Number.isFinite(j.latest.t) && (!w.latest || j.latest.t >= w.latest.t)) w.latest = j.latest;
+      if (!deel) dek(w, a, b);
+      else {
+        // Alleen wijzigingen: de pagina had de rest van [start, end] al. Wij ook, als onze dekking daar aansluit.
+        var laatste = w.dekking[w.dekking.length - 1];
+        if (laatste && laatste.tot >= a && (leeg || j.replaceFrom <= laatste.tot + MINUUT)) laatste.tot = Math.max(laatste.tot, b);
+        else if (!leeg) dek(w, Math.max(a, j.replaceFrom), Math.min(b, j.replaceThrough));
+      }
+      var grens = t - VENSTER - 3600000;
+      wis(w, -Infinity, grens - 1);
+      w.dekking = w.dekking.filter(function (d) { return d.tot > grens; });
+      w.dekking.forEach(function (d) { if (d.van < grens) d.van = grens; });
+      w.lijst = null;
+      bewaarLater(id);
+      return true;
+    }
+    // Het antwoord voor de plugin, in de vorm van de bron: rows, priceSamples en latest binnen [van, tot].
+    function antwoord(w, van, tot, oud) {
+      if (!w.lijst) {
+        w.lijst = {
+          rijen: Array.from(w.rijen.values()).sort(function (x, y) { return x.t - y.t; }),
+          monsters: Array.from(w.monsters.entries()).sort(function (x, y) { return x[0] - y[0]; }).map(function (m) { return { x: m[0], y: m[1] }; })
+        };
+      }
+      var rows = w.lijst.rijen.filter(function (r) { return r.t >= van && r.t <= tot; });
+      return {
+        rows: rows,
+        priceSamples: w.lijst.monsters.filter(function (p) { return p.x >= van && p.x <= tot; }),
+        latest: w.latest && w.latest.t >= van && w.latest.t <= tot ? w.latest : (rows.length ? rows[rows.length - 1] : null),
+        start: van, end: tot, beHistorie: oud ? 'verouderd' : 'geheugen'
+      };
+    }
+    function fout(status, wacht) { var e = new Error('HTTP ' + status); e.status = status; e.wacht = wacht || 0; return e; }
+    function slaap(ms) { return new Promise(function (klaar) { setTimeout(klaar, ms); }); }
+    function verborgen() { return typeof document !== 'undefined' && !!document.hidden; }
+    // Eén eigen aanvraag tegelijk per installatie. Wie erbij komt voordat hij verzonden is, telt mee voor het begin
+    // van het tijdvak (w.wens: het vroegste gevraagde begin). Zo delen het dagresultaat, het archief en de
+    // Coulombtelling één aanvraag, ook als ze elk een ander begin vragen.
+    function eigen(id, van) {
+      var w = winkel(id);
+      if (w.eigen) { if (!w.verzonden) w.wens = Math.min(w.wens, van); return w.eigen; }
+      w.wens = van; w.verzonden = false;
+      var begonnen = klok();
+      function dringend() { return !beginGedekt(w, Math.max(w.wens, klok() - VENSTER)); }
+      function wacht() {
+        if (verborgen()) return Promise.reject(fout(429, MINUUT));
+        // Op Actueel laadt Balans' pagina bij het begin zelf twee tot vier keer. Die grafiek gaat voor: de eigen
+        // aanvraag wacht tot het eerste antwoord daarvan binnen is, hooguit EERST_BALANS na het laden.
+        var ms = !w.natiefGoed && opActueel() ? Math.min(1000, GESTART + EERST_BALANS - klok()) : 0;
+        if (ms <= 0) ms = eigenWacht(dringend());
+        if (ms <= 0) return Promise.resolve();
+        if (klok() + ms - begonnen > MAX_WACHT) return Promise.reject(fout(429, ms));
+        return slaap(ms + 50).then(wacht);
+      }
+      function stuur(herkansing) {
+        var t = klok(), start = Math.max(w.wens, t - VENSTER), a;
+        var stuk = w.dekking.filter(function (d) { return d.van <= start + SPELING && d.tot > start; })[0];
+        // Het begin is er al: alleen aanvullen vanaf waar dat stuk ophoudt, met vijf minuten overlap.
+        if (stuk) a = Math.max(start, stuk.tot - 300000);
+        // Op Actueel vragen de onderdelen na elkaar elk een ander begin: haal het hele venster in één keer.
+        else a = opActueel() ? t - VENSTER : start;
+        a = Math.floor(a);
+        w.verzonden = true;
+        var u = new URL(PAD, location.origin);
+        u.searchParams.set('installation', id);
+        u.searchParams.set('start', String(a));
+        u.searchParams.set('end', String(t));
+        tel(true);
+        var stop = typeof AbortController === 'function' ? new AbortController() : null;
+        var timer = setTimeout(function () { if (stop) stop.abort(); }, 20000);
+        function klaar() { clearTimeout(timer); }
+        return beNativeFetch(u.href, { credentials: 'same-origin', cache: 'no-store', signal: stop ? stop.signal : undefined }).then(function (r) {
+          if (r.status === 429) {
+            var ms = zetWacht(r);
+            klaar();
+            // De bron zegt wanneer er weer plaats is. Mist de aanroeper zijn begin nog helemaal, dan proberen we
+            // het precies dan nog één keer: anders is de plek alweer weg voordat de aanroeper terugkomt.
+            if (!herkansing && ms <= MAX_WACHT && dringend() && !verborgen()) return slaap(ms + 250).then(function () { return stuur(true); });
+            throw fout(429, ms);
+          }
+          if (!r.ok) throw fout(r.status);
+          return r.json().then(function (j) { if (!neem(id, j, a, t, true)) throw fout(502); });
+        }).then(function () { klaar(); }, function (e) { klaar(); throw e; });
+      }
+      var taak = wacht().then(function () { return stuur(false); });
+      w.eigen = taak;
+      function vrij() { if (w.eigen === taak) w.eigen = null; }
+      taak.then(vrij, vrij);
+      return taak;
+    }
+    function haal(id, van, tot) {
+      var w = winkel(id);
+      return w.hersteld.then(function () { return haalNa(w, id, van, tot); });
+    }
+    function haalNa(w, id, van, tot) {
+      function stap(n) {
+        var t = klok(), a = Math.max(van, t - VENSTER), b = Math.min(tot, t);
+        if (!(b > a)) return Promise.resolve(antwoord(w, van, tot));   // buiten het venster valt niets te halen
+        var vers = t - w.natiefOp < NATIEF_ACTIEF ? VERS_NATIEF : VERS_EIGEN;
+        if (gedekt(w, a, Math.min(b, t - vers))) return Promise.resolve(antwoord(w, van, tot));
+        // Is Balans' eigen aanvraag onderweg, dan dekt het antwoord daarvan misschien al genoeg.
+        if (n === 0 && w.natief) return Promise.race([w.natief, slaap(NATIEF_WACHT)]).then(function () { return stap(1); });
+        if (n < 3) {
+          // Loopt er al een eigen aanvraag, dan wacht deze aanroeper die af en kijkt daarna opnieuw.
+          var lopend = !!w.eigen;
+          return eigen(id, van).then(function () { return lopend ? stap(n + 1) : antwoord(w, van, tot); });
+        }
+        return Promise.reject(fout(429, EIGEN_TUSSENTIJD));
+      }
+      return stap(0).catch(function (e) {
+        var t = klok(), a = Math.max(van, t - VENSTER), b = Math.min(tot, t);
+        if (e && e.status && gedekt(w, a, Math.min(b, t - OUD_MAX))) return antwoord(w, van, tot, true);
+        throw e;
+      });
+    }
+    function natief(id, input, init) {
+      var w = winkel(id);
+      tel(false);
+      w.natiefOp = klok();
+      var p = beNativeFetch(input, init);
+      var klaar = p.then(function (r) {
+        if (r.status === 429) { zetWacht(r); return null; }
+        if (!r.ok) return null;
+        return r.clone().json().then(function (j) { if (neem(id, j, NaN, klok(), false)) w.natiefOp = w.natiefGoed = klok(); });
+      }).catch(function () {}).then(function () { if (w.natief === klaar) w.natief = null; });
+      w.natief = klaar;
+      return p;
+    }
+    // u is de URL van de aanvraag. Geeft altijd een Response terug, of de netwerkfout van de eigen aanvraag.
+    function haalAntwoord(u, input, init) {
+      var id = u.searchParams.get('installation') || '';
+      if (u.searchParams.has('sync') || u.searchParams.has('cursor')) return natief(id, input, init);
+      var t = klok(), van = Number(u.searchParams.get('start')), tot = Number(u.searchParams.get('end'));
+      if (!u.searchParams.has('start') || !Number.isFinite(van)) van = t - VENSTER;
+      if (!u.searchParams.has('end') || !Number.isFinite(tot)) tot = t;
+      return haal(id, van, tot).then(function (data) {
+        return new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }, function (e) {
+        if (!e || !e.status) throw e;
+        return new Response(JSON.stringify({ error: e.status === 429 ? 'history_rate_limited' : 'history_unavailable' }),
+          { status: e.status, headers: { 'Content-Type': 'application/json', 'Retry-After': String(Math.max(1, Math.ceil((e.wacht || 0) / 1000))) } });
+      });
+    }
+    // Voor controle in de console: alleen aantallen en tijden, geen metingen.
+    function status() {
+      var t = klok(), uit = { versie: 6, aanvragenLaatsteMinuut: leesTeller().length, wachtMs: Math.max(0, wachtTot() - t), installaties: [] };
+      Object.keys(winkels).forEach(function (id) {
+        var w = winkels[id];
+        uit.installaties.push({ rijen: w.rijen.size, monsters: w.monsters.size,
+          dekking: w.dekking.map(function (d) { return { urenTerug: Math.round((t - d.van) / 360000) / 10, secondenOud: Math.round((t - d.tot) / 1000) }; }),
+          natiefSecondenGeleden: w.natiefOp ? Math.round((t - w.natiefOp) / 1000) : null });
+      });
+      return uit;
+    }
+    return { PAD: PAD, fetch: haalAntwoord, status: status };
+  })();
+  window.BEHistorie = { status: BEHistorie.status };
   var beApiPending = new Map(), beApiCache = new Map();
   function beApiFetch(input, init) {
     var u=new URL(typeof input==='string'?input:input.url||input.href,location.origin);
     var method=(init&&init.method)||input.method||'GET';
     if(method.toUpperCase()!=='GET'||u.origin!==location.origin||!u.pathname.includes('api'))return beNativeFetch(input,init);
+    if(u.pathname===BEHistorie.PAD)return BEHistorie.fetch(u,input,init);
     u.searchParams.sort();var key=u.href;
     var ttl=u.pathname.includes('current-prices')?15000:u.pathname.includes('current-history')?30000:60000;
     var now=Date.now(),cached=beApiCache.get(key);
@@ -2274,7 +2606,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     if(beApiPending.has(key))return beApiPending.get(key).then(function(r){return r.clone();});
     var until=Number(localStorage.getItem('be_api_retry_until')||0);
     if(now<until)return Promise.resolve(new Response('',{status:429,headers:{'Retry-After':String(Math.ceil((until-now)/1000))}}));
-    var request=beNativeFetch(input,init).then(function(r){return r.ok&&u.pathname==='/customer/current-prices/api/'?beOnbalansResponse(r):r;}).then(function(r){
+    var request=beNativeFetch(input,init).then(function(r){return r.ok&&u.pathname==='/customer/current-prices/api/'?beOnbalansResponse(r,u.searchParams.has('sync')):r;}).then(function(r){
       if(r.status===429){
         var retry=r.headers.get('Retry-After'),seconds=Number(retry);
         var delay=retry?(Number.isFinite(seconds)?seconds*1000:Date.parse(retry)-Date.now()):60000;
@@ -2386,13 +2718,22 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       var gezien = opStart(j.prices);
       j.prices.forEach(function (p) { vulRij(p, nu, gezien); });
       // Lopend kwartier: Balans levert die rij niet; voorlopig toevoegen voor de live-lijn.
-      var lopend = nu - (nu % KWARTIER), t = kwartieren[lopend];
-      if (t && !gezien.has(lopend) && Number.isFinite(t.ki) && Number.isFinite(t.ke)) {
-        var rij = { start: lopend, end: lopend + KWARTIER, provisional: true, fresh: true, updatedAt: null, values: {} };
-        vulRij(rij, nu, gezien);
-        if (Number.isFinite(rij.values.onbalans_import) && Number.isFinite(rij.values.onbalans_export)) j.prices.push(rij);
-      }
+      var rij = lopendeRij(nu, gezien);
+      if (rij) j.prices.push(rij);
       return j;
+    }
+    // De voorlopige rij van het lopende kwartier uit de cache, of null als gezien (Map op start) hem al heeft
+    // of de cache geen bruikbare prijs geeft.
+    function lopendeRij(nu, gezien) {
+      var lopend = nu - (nu % KWARTIER), t = kwartieren[lopend];
+      if (!t || gezien.has(lopend) || !Number.isFinite(t.ki) || !Number.isFinite(t.ke)) return null;
+      var rij = { start: lopend, end: lopend + KWARTIER, provisional: true, fresh: true, updatedAt: null, values: {} };
+      vulRij(rij, nu, gezien);
+      return Number.isFinite(rij.values.onbalans_import) && Number.isFinite(rij.values.onbalans_export) ? rij : null;
+    }
+    // 7.8: losse rijen aanvullen (de wijzigingen per kwartier van current-prices); gezien als bij vulAan.
+    function vulRijen(rijen, nu, gezien) {
+      rijen.forEach(function (p) { vulRij(p, nu, gezien); });
     }
     // Lokaal archief (IndexedDB 'prijzen'): direct aanvullen bij lezen.
     function vulAanRijen(rows) {
@@ -2409,7 +2750,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         eerste: keys[0] || null, laatste: keys[keys.length - 1] || null,
         laatsteTenergy: st.laatsteHaal || 0, fout: st.fout || '' };
     }
-    return { vulAan: vulAan, vulAanRijen: vulAanRijen, status: status, kwartier: function (q) { return kwartieren[q] || null; } };
+    return { vulAan: vulAan, vulAanRijen: vulAanRijen, vulRijen: vulRijen, lopendeRij: lopendeRij, status: status, kwartier: function (q) { return kwartieren[q] || null; } };
   })();
   window.BETenergy = { status: BETenergy.status, kwartier: BETenergy.kwartier };
 
@@ -2458,7 +2799,19 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       // Een waarde die afwijkt van onze EPEX-prijs komt van Balans zelf: geen stekker.
       if (gevuld && !eigen) p.beDayAheadBron = 'epex'; else if (eigen) delete p.beDayAheadBron;
     }
+    // 7.8: wijzigingen per kwartier ({start, price, plans}); price is de rij zoals in prices.
+    function vulWijzigingen(j) {
+      var h = null;
+      j.quarterUpdates.forEach(function (q) {
+        if (!q || !q.price || typeof q.price !== 'object') return;
+        if (!(Array.isArray(q.plans) ? q.plans : []).some(function (x) { return x && x.direction === 'import'; })) return;
+        h = h || prijzen();
+        vulRij(q.price, true, h);
+      });
+      return j;
+    }
     function vulAan(j) {
+      if (j && Array.isArray(j.quarterUpdates)) return vulWijzigingen(j);
       if (!j || !Array.isArray(j.prices)) return j;
       var plan = new Set((Array.isArray(j.dayAheadPlans) ? j.dayAheadPlans : []).filter(function (x) { return x && x.direction === 'import'; }).map(function (x) { return x.start; }));
       if (!plan.size) return j;
@@ -2476,9 +2829,88 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   })();
   window.BEDayAhead = { prijzen: BEDayAhead.prijzen };
 
-  function beOnbalansResponse(r) {
+  /* 7.8 — Balans' eigen pagina vraagt current-prices na het eerste antwoord alleen nog als wijzigingen op
+   * (sync met revision): quarterUpdates [{start, price, discovery, activated, plans}] en removedQuarters, waarin
+   * price de rij is zoals in prices (current_prices.js, applyPriceUpdate, gelezen 16-12-2026). Die rijen krijgen
+   * dezelfde aanvulling als een volledige lijst.
+   * De voorlopige rij van het lopende kwartier, die wij toevoegen als Balans er geen levert, kwam vroeger met
+   * elk volledig antwoord opnieuw mee en verdween vanzelf na het kwartier. Bij wijzigingen houdt de pagina hem
+   * vast. Daarom gaat hij met elke wijziging opnieuw mee, samen met wat de pagina voor dat kwartier al had
+   * (discovery, activated en plans worden per wijziging vervangen), en halen we hem na het kwartier weg als
+   * Balans er dan nog geen rij voor heeft. beNatievePrijzen houdt daarvoor bij wat de pagina heeft. */
+  var beNatievePrijzen = null;
+  // j is het aangevulde volledige antwoord, eigenRijen de rijen die Balans zelf leverde.
+  function beOnthoudNatievePrijzen(j, eigenRijen) {
+    var s = beNatievePrijzen = { rijen: new Map(), discovery: new Map(), actief: new Set(), plans: new Map(), eigen: new Set() };
+    eigenRijen.forEach(function (p) { if (p && Number.isFinite(p.start)) s.rijen.set(p.start, p); });
+    (Array.isArray(j.afrrDiscovery) ? j.afrrDiscovery : []).forEach(function (d) { if (d && Number.isFinite(d.start)) s.discovery.set(d.start, d); });
+    (Array.isArray(j.afrrEventIsps) ? j.afrrEventIsps : []).forEach(function (q) { s.actief.add(q); });
+    (Array.isArray(j.dayAheadPlans) ? j.dayAheadPlans : []).forEach(function (p) {
+      if (!p || !Number.isFinite(p.start)) return;
+      var lijst = s.plans.get(p.start) || [];
+      lijst.push(p); s.plans.set(p.start, lijst);
+    });
+    j.prices.forEach(function (p) { if (p && Number.isFinite(p.start) && !s.rijen.has(p.start)) s.eigen.add(p.start); });
+  }
+  function beVulPrijsWijzigingen(j, nu) {
+    var s = beNatievePrijzen;
+    // Zonder volledig antwoord weten we niet wat de pagina heeft: dan alleen de meegestuurde rijen aanvullen.
+    if (!s) {
+      var los = [];
+      j.quarterUpdates.forEach(function (q) { if (q && q.price && typeof q.price === 'object') los.push(q.price); });
+      var perStart = new Map();
+      los.forEach(function (p) { if (Number.isFinite(p.start)) perStart.set(p.start, p); });
+      BETenergy.vulRijen(los, nu, perStart);
+      return BEDayAhead.vulAan(j);
+    }
+    function rest(q) { return { discovery: s.discovery.get(q) || null, activated: s.actief.has(q), plans: s.plans.get(q) || [] }; }
+    (Array.isArray(j.removedQuarters) ? j.removedQuarters : []).forEach(function (q) {
+      s.rijen.delete(q); s.discovery.delete(q); s.actief.delete(q); s.plans.delete(q);
+    });
+    var genoemd = new Set();
+    j.quarterUpdates.forEach(function (q) {
+      if (!q || !Number.isFinite(q.start)) return;
+      genoemd.add(q.start);
+      if (q.price && typeof q.price === 'object') s.rijen.set(q.start, q.price); else s.rijen.delete(q.start);
+      if (q.discovery) s.discovery.set(q.start, q.discovery); else s.discovery.delete(q.start);
+      if (q.activated) s.actief.add(q.start); else s.actief.delete(q.start);
+      if (Array.isArray(q.plans) && q.plans.length) s.plans.set(q.start, q.plans); else s.plans.delete(q.start);
+    });
+    // Rijen die de pagina al had, gaan mee als kandidaat: een voorlopige prijs uit de cache kan intussen definitief
+    // zijn, of er is nu pas een prijs. Alleen wat door de aanvulling verandert, wordt echt meegestuurd.
+    var kandidaten = [], voor = new Map();
+    s.rijen.forEach(function (p, q) {
+      if (genoemd.has(q)) return;
+      voor.set(q, JSON.stringify(p));
+      kandidaten.push(Object.assign({ start: q, price: p }, rest(q)));
+    });
+    var lopend = nu - (nu % 900000);
+    s.eigen.forEach(function (q) {
+      if (!s.rijen.has(q) && q !== lopend) j.quarterUpdates.push(Object.assign({ start: q, price: null }, rest(q)));
+      if (s.rijen.has(q) || q !== lopend) s.eigen.delete(q);
+    });
+    var alle = [];
+    s.rijen.forEach(function (p) { alle.push(p); });
+    BETenergy.vulRijen(alle, nu, s.rijen);
+    var rij = BETenergy.lopendeRij(nu, s.rijen);
+    if (rij) { j.quarterUpdates.push(Object.assign({ start: lopend, price: rij }, rest(lopend))); s.eigen.add(lopend); }
+    BEDayAhead.vulAan({ quarterUpdates: kandidaten });
+    BEDayAhead.vulAan(j);
+    kandidaten.forEach(function (k) { if (JSON.stringify(k.price) !== voor.get(k.start)) j.quarterUpdates.push(k); });
+    return j;
+  }
+  // natief: de aanvraag kwam van Balans' eigen pagina (met sync).
+  function beOnbalansResponse(r, natief) {
     return r.clone().json().then(function (j) {
-      return new Response(JSON.stringify(BEDayAhead.vulAan(BETenergy.vulAan(j))), { status: r.status, statusText: r.statusText, headers: r.headers });
+      var nu = Date.now();
+      if (j && Array.isArray(j.quarterUpdates)) {
+        if (natief) beVulPrijsWijzigingen(j, nu);
+      } else {
+        var eigenRijen = natief && j && Array.isArray(j.prices) ? j.prices.slice() : null;
+        j = BEDayAhead.vulAan(BETenergy.vulAan(j, nu));
+        if (eigenRijen) beOnthoudNatievePrijzen(j, eigenRijen);
+      }
+      return new Response(JSON.stringify(j), { status: r.status, statusText: r.statusText, headers: r.headers });
     }).catch(function () { return r; });
   }
 
@@ -4187,6 +4619,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
 
     actueelZetVoetnoot();
     actueelProjectieToon();
+    beDagTegelsToon();
 
     if (actueelAan) {
       actueelHaal();
@@ -4549,6 +4982,300 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     uit.gemetenMs = gemetenMs;
     uit.prijsOnvolledig = uit.ongeprijsdeImportKwh + uit.ongeprijsdeExportKwh > 0.000001;
     return uit;
+  }
+
+  /* 7.8 — "Prijzen afgelopen 24 uur" (blok van Balans op Actueel sinds 16-12-2026, #current-day-prices).
+   * Balans' eigen bedragen komen op hele centen afgerond van de server (price-summary/api: 0.13, 0.2, 0.11) en zijn
+   * kaal. Daar valt geen nauwkeurige all-in prijs van te maken. De plugin rekent de tegels daarom zelf uit over
+   * dezelfde 24 uur, uit de netstroom per kwartier (current-history via BEHistorie) en de kwartierprijzen die
+   * Actueel al heeft (actueelRijen), en toont ze kaal of all-in met de schakelaar. Verzoek van de beheerder,
+   * 16-12-2026, met erbij: mediaan inkoop- en exportprijs en een tegel "Verliezen".
+   * - Gemiddelde: gewogen naar kWh. Mediaan: ook naar kWh (de helft van de kWh was goedkoper); een mediaan over
+   *   kwartieren zou vooral de vele kwartieren met een paar Wh sluipverbruik tellen.
+   * - Laagste inkoopprijs en hoogste exportprijs: alleen kwartieren met minstens BE_DAGTEGEL_DREMPEL kWh, de grens
+   *   die Balans bij die tegels noemt ("Minimaal 0,10 kWh tegen dit tarief binnen één kwartier").
+   * - "Inkoopprijs verkochte stroom": de goedkoopste ingekochte kWh ter grootte van de export (bij meer export dan
+   *   import andersom, zoals Balans het blok dan noemt). Zo leest de plugin Balans' veld cheapestImportForExport;
+   *   hoe Balans het precies rekent is niet bekend.
+   * - Verliezen: zie beDagTegelsVerlies. De medianen noemen de kWh waarover ze gaan, zoals de gemiddelden.
+   * Alle prijzen worden kaal uitgerekend en pas bij het tonen omgezet: all-in is per kWh een vaste omrekening
+   * (actueelAllin), dus gemiddelde, mediaan en uitersten zijn exact om te rekenen.
+   * Heeft de plugin geen volledige 24 uur (minder dan 90% gemeten of meer dan 10% zonder prijs), dan blijven de
+   * tegels van Balans staan; in de stand all-in worden Balans' afgeronde prijzen dan omgerekend en met ≈ getoond.
+   * Balans' eigen elementen blijven ongemoeid: ze worden verborgen en de plugin zet zijn eigen ernaast. */
+  var BE_DAGTEGEL_DREMPEL = 0.1;
+  // punten: netstroom [{x, y}] in watt, oplopend. rijen: metingen [{t, po, bo}] oplopend (bo = accu, + is ontladen).
+  // prijsVan(kwartierstart) geeft {ki, ke} kaal of null. Geeft kale uitkomsten; accu is invoer voor beDagTegelsVerlies.
+  function beDagTegelsReken(punten, rijen, prijsVan, vanaf, tot) {
+    var KW = 900000, perKw = new Map(), gemeten = 0;
+    function eindig(v) { return typeof v === 'number' && Number.isFinite(v); }
+    function kw(t) {
+      var s = Math.floor(t / KW) * KW, o = perKw.get(s);
+      if (!o) perKw.set(s, o = { start: s, imp: 0, exp: 0 });
+      return o;
+    }
+    // Netstroom per kwartier: lineair tussen twee metingen, gesplitst op het nulpunt en op kwartiergrenzen. Gaten van
+    // meer dan vijf minuten tellen niet (zoals actueelProjectieBereken).
+    for (var i = 1; i < punten.length; i++) {
+      var a = punten[i - 1], b = punten[i], duur = b.x - a.x;
+      if (duur <= 0 || duur > 300000) continue;
+      var l = Math.max(a.x, vanaf), r = Math.min(b.x, tot);
+      if (r <= l) continue;
+      gemeten += r - l;
+      var grenzen = [l, r];
+      if (a.y * b.y < 0) {
+        var nul = a.x + duur * (-a.y) / (b.y - a.y);
+        if (nul > l && nul < r) grenzen.push(nul);
+      }
+      for (var q = (Math.floor(l / KW) + 1) * KW; q < r; q += KW) grenzen.push(q);
+      grenzen.sort(function (x, y) { return x - y; });
+      for (var k = 1; k < grenzen.length; k++) {
+        var x = grenzen[k - 1], y = grenzen[k];
+        var w1 = a.y + (b.y - a.y) * (x - a.x) / duur, w2 = a.y + (b.y - a.y) * (y - a.x) / duur;
+        var e = (w1 + w2) / 2 * (y - x) / 3600000000, o = kw(x);
+        if (e > 0) o.imp += e; else o.exp -= e;
+      }
+    }
+    var imp = [], exp = [], uit = { vanaf: vanaf, tot: tot, gemetenMs: gemeten, importKwh: 0, exportKwh: 0, importZonderPrijs: 0, exportZonderPrijs: 0 };
+    perKw.forEach(function (o) {
+      var p = prijsVan(o.start);
+      uit.importKwh += o.imp; uit.exportKwh += o.exp;
+      if (o.imp > 0) { if (p && eindig(p.ki)) imp.push({ kwh: o.imp, prijs: p.ki }); else uit.importZonderPrijs += o.imp; }
+      if (o.exp > 0) { if (p && eindig(p.ke)) exp.push({ kwh: o.exp, prijs: p.ke }); else uit.exportZonderPrijs += o.exp; }
+    });
+    function som(lijst) { return lijst.reduce(function (s, v) { return s + v.kwh; }, 0); }
+    function gemiddeld(lijst) {
+      var kwh = som(lijst);
+      return kwh > 0 ? lijst.reduce(function (s, v) { return s + v.kwh * v.prijs; }, 0) / kwh : null;
+    }
+    function oplopend(lijst) { return lijst.slice().sort(function (p, q) { return p.prijs - q.prijs; }); }
+    // De prijs waaronder de helft van de kWh ligt.
+    function mediaan(lijst) {
+      var helft = som(lijst) / 2, loop = 0, s = oplopend(lijst);
+      for (var n = 0; n < s.length; n++) { loop += s[n].kwh; if (loop >= helft) return s[n].prijs; }
+      return null;
+    }
+    function uiterste(lijst, hoogste) {
+      var groot = lijst.filter(function (v) { return v.kwh >= BE_DAGTEGEL_DREMPEL; }).map(function (v) { return v.prijs; });
+      return groot.length ? (hoogste ? Math.max.apply(null, groot) : Math.min.apply(null, groot)) : null;
+    }
+    // Gemiddelde prijs van de eerste kwh uit de lijst, in de gegeven volgorde.
+    function eerste(lijst, kwh) {
+      var rest = kwh, eur = 0;
+      for (var n = 0; n < lijst.length && rest > 0; n++) { var deel = Math.min(rest, lijst[n].kwh); eur += deel * lijst[n].prijs; rest -= deel; }
+      return kwh > rest ? eur / (kwh - rest) : null;
+    }
+    var impKwh = som(imp), expKwh = som(exp);
+    uit.geprijsdeImportKwh = impKwh; uit.geprijsdeExportKwh = expKwh;
+    uit.gemImport = gemiddeld(imp); uit.gemExport = gemiddeld(exp);
+    uit.medImport = mediaan(imp); uit.medExport = mediaan(exp);
+    uit.laagsteImport = uiterste(imp, false); uit.hoogsteExport = uiterste(exp, true);
+    uit.match = !(impKwh > 0) || !(expKwh > 0) ? null
+      : expKwh <= impKwh ? { richting: 'import', kwh: expKwh, prijs: eerste(oplopend(imp), expKwh) }
+      : { richting: 'export', kwh: impKwh, prijs: eerste(oplopend(exp).reverse(), impKwh) };
+    // Accu: wat hij laadde en wat dat kostte. Laden uit het net telt tegen de inkoopprijs van dat kwartier, laden
+    // uit zon tegen de exportprijs (dat had de zon anders opgebracht). Per paar metingen, met het gemiddelde van
+    // beide; sommen in kWh en in kWh × kale prijs, zodat het tonen kan omrekenen.
+    var acc = { laadKwh: 0, netLaad: 0, netLaadEur: 0, zonLaad: 0, zonLaadEur: 0, ms: 0 };
+    for (i = 1; i < rijen.length; i++) {
+      var p0 = rijen[i - 1], p1 = rijen[i], dt = p1.t - p0.t;
+      if (dt <= 0 || dt > 300000 || !eindig(p0.bo) || !eindig(p1.bo) || !eindig(p0.po) || !eindig(p1.po)) continue;
+      var links = Math.max(p0.t, vanaf), rechts = Math.min(p1.t, tot);
+      if (rechts <= links) continue;
+      var uur = (rechts - links) / 3600000000, laad = Math.max(0, -(p0.bo + p1.bo) / 2) * uur, af = Math.max(0, (p0.po + p1.po) / 2) * uur;
+      acc.ms += rechts - links; acc.laadKwh += laad;
+      if (!laad) continue;
+      var pr = prijsVan(Math.floor((links + rechts) / 2 / KW) * KW), uitNet = Math.min(laad, af), uitZon = laad - uitNet;
+      if (uitNet > 0 && pr && eindig(pr.ki)) { acc.netLaad += uitNet; acc.netLaadEur += uitNet * pr.ki; }
+      if (uitZon > 0 && pr && eindig(pr.ke)) { acc.zonLaad += uitZon; acc.zonLaadEur += uitZon * pr.ke; }
+    }
+    uit.accu = acc;
+    var duur24 = tot - vanaf, verkeer = uit.importKwh + uit.exportKwh;
+    uit.volledig = duur24 > 0 && gemeten >= 0.9 * duur24 && uit.importZonderPrijs + uit.exportZonderPrijs <= 0.1 * Math.max(verkeer, 0.1);
+    return uit;
+  }
+  // Bedrag van een som kWh × kale prijs in de getoonde tariefstand. All-in is per kWh een vaste omrekening, dus het
+  // gemiddelde omrekenen en weer met de kWh vermenigvuldigen is exact.
+  function beDagTegelsBedrag(eur, kwh, isExport, aan) {
+    return !aan || !(kwh > 0) ? eur : actueelAllin(eur / kwh, isExport) * kwh;
+  }
+  /* De tegel "Verliezen" (verzoek van de beheerder, 16-12-2026): het omvormerverlies van de afgelopen 24 uur in kWh
+   * en in euro.
+   * - Verlies in kWh: (100% − rendement) van wat de accu in de 24 uur laadde, zoals de regel "Omvormerverlies" van
+   *   7.7 (rte uit "Tarieven en verliezen", standaard 85%).
+   * - Kosten: die kWh × de gemiddelde laadprijs (wat het laden per kWh kostte, zie beDagTegelsReken). De popup van
+   *   "Resultaat vandaag" rekent met de gemiddelde inkoopprijs van alle afname; de laadprijs is lager als de accu
+   *   in de goedkope kwartieren laadt.
+   * Een eerste versie toonde ook wat de handel opbracht en wat er netto overbleef; de beheerder vond die regel niet
+   * te begrijpen en liet hem weghalen (16-12-2026).
+   * Geeft null als er te weinig geladen is of meer dan een tiende van het laden geen prijs heeft. */
+  function beDagTegelsVerlies(acc, rte, aan) {
+    if (!acc || !(acc.laadKwh >= 0.05)) return null;
+    var laadGeprijsd = acc.netLaad + acc.zonLaad;
+    if (!(laadGeprijsd >= 0.9 * acc.laadKwh)) return null;
+    var laadEur = beDagTegelsBedrag(acc.netLaadEur, acc.netLaad, false, aan) + beDagTegelsBedrag(acc.zonLaadEur, acc.zonLaad, true, aan);
+    var laadprijs = laadEur / laadGeprijsd, kwh = (1 - rte) * acc.laadKwh;
+    return { pct: Math.round((1 - rte) * 1000) / 10, laadKwh: acc.laadKwh, kwh: kwh, laadprijs: laadprijs, eur: kwh * laadprijs };
+  }
+  var beDagTegels = { uit: null, op: 0, poging: 0, bezig: false, balans: null };
+  // Voor controle in de console: de kale uitkomst van de laatste berekening en wat Balans meldde.
+  window.BEDagTegels = { status: function () {
+    var u = beDagTegels.uit;
+    return { berekendSecondenGeleden: beDagTegels.op ? Math.round((Date.now() - beDagTegels.op) / 1000) : null, bezig: beDagTegels.bezig, balans: beDagTegels.balans,
+      uit: u ? { volledig: u.volledig, gemetenUur: Math.round(u.gemetenMs / 36000) / 100, importKwh: u.importKwh, exportKwh: u.exportKwh,
+        importZonderPrijs: u.importZonderPrijs, exportZonderPrijs: u.exportZonderPrijs, gemImport: u.gemImport, gemExport: u.gemExport, medImport: u.medImport,
+        medExport: u.medExport, laagsteImport: u.laagsteImport, hoogsteExport: u.hoogsteExport, match: u.match, accu: u.accu } : null };
+  } };
+  // Balans' eigen samenvatting (afgerond), meegelezen door de fetch-wrapper; terugval voor de stand all-in.
+  function beDagTegelsBalans(j) {
+    if (j && typeof j === 'object') { beDagTegels.balans = j; beDagTegelsToon(); }
+  }
+  function beDagTegelsGetal(n, decimalen) {
+    return n.toLocaleString('nl-NL', { minimumFractionDigits: decimalen, maximumFractionDigits: decimalen });
+  }
+  function beDagTegelsToon() {
+    var sectie = document.getElementById('current-day-prices');
+    var lijst = sectie && !sectie.hidden ? sectie.querySelector('.current-day-price-values') : null;
+    if (!lijst) return;
+    if (!document.getElementById('be-dagtegels-css')) {
+      var stijl = document.createElement('style');
+      stijl.id = 'be-dagtegels-css';
+      stijl.textContent = '#current-day-prices [data-be-dp-weg]{display:none!important}' +
+        '#current-day-prices [data-be-dp-vol]:empty{display:none}' +
+        '#current-day-prices [data-be-dp-stand]{margin-inline-start:.4em;font-size:.8em;font-weight:500;opacity:.7}';
+      (document.head || document.documentElement).appendChild(stijl);
+    }
+    var aan = actueelAan, balans = beDagTegels.balans;
+    var u = beDagTegels.uit && beDagTegels.uit.volledig && Date.now() - beDagTegels.op < 600000 ? beDagTegels.uit : null;
+    var iets = false;
+    function prijs(kaal, isExport) { return actueelEuro(aan ? actueelAllin(kaal, isExport) : kaal) + '/kWh'; }
+    function zet(el, tekst, titel) {
+      if (el.textContent !== tekst) el.textContent = tekst;
+      if ((el.getAttribute('title') || '') !== (titel || '')) { if (titel) el.setAttribute('title', titel); else el.removeAttribute('title'); }
+    }
+    function weg(el, verberg) {
+      if (!el) return;
+      if (verberg) { if (!el.hasAttribute('data-be-dp-weg')) el.setAttribute('data-be-dp-weg', ''); }
+      else if (el.hasAttribute('data-be-dp-weg')) el.removeAttribute('data-be-dp-weg');
+    }
+    var stand = aan ? 'All-in: incl. btw, opslag van Balans en energiebelasting.' : 'Kaal: zonder btw, opslag en energiebelasting.';
+    var herkomst = 'Berekend door de plugin uit de kwartierprijzen en de gemeten netstroom van de afgelopen 24 uur. ';
+    // Een tegel van Balans: eigen waarde ernaast, die van Balans verborgen. kaal = eigen uitkomst of null.
+    function tegel(sleutel, kaal, isExport, kwh, uitleg) {
+      var eigenBalans = sectie.querySelector('[data-day-price="' + sleutel + '"]');
+      if (!eigenBalans || !eigenBalans.parentElement) return;
+      // Bij de eerste drie tegels is de waarde van Balans een span binnen de dd, bij hoogste en laagste de dd zelf.
+      // Het eigen element is van dezelfde soort en staat er direct voor, zodat het dezelfde opmaak krijgt.
+      var dd = eigenBalans.parentElement, volume = dd.querySelector('[data-day-volume]');
+      var eigen = dd.querySelector('[data-be-dp="' + sleutel + '"]'), eigenVolume = dd.querySelector('[data-be-dp-vol="' + sleutel + '"]');
+      var afgerond = balans && typeof balans[sleutel] === 'number' && Number.isFinite(balans[sleutel]) ? balans[sleutel] : null;
+      var tekst = null, titel = '', volumeTekst = null;
+      if (kaal !== null) {
+        tekst = prijs(kaal, isExport);
+        titel = herkomst + uitleg + ' ' + stand + (afgerond !== null ? ' Balans meldt ' + '\u20ac ' + beDagTegelsGetal(afgerond, 2) + ' (kaal, afgerond op centen).' : '');
+        if (kwh !== null) volumeTekst = '(' + beDagTegelsGetal(kwh, 2) + ' kWh)';
+      } else if (aan && afgerond !== null) {
+        tekst = '≈ ' + prijs(afgerond, isExport);
+        titel = 'Omgerekend uit de prijs van Balans, die op hele centen is afgerond (' + '\u20ac ' + beDagTegelsGetal(afgerond, 2) + ' kaal). De plugin heeft zelf nog geen volledige 24 uur aan metingen en prijzen. ' + stand;
+      }
+      if (tekst === null) {
+        if (eigen) eigen.remove();
+        if (eigenVolume) eigenVolume.remove();
+        weg(eigenBalans, false); weg(volume, false);
+        return;
+      }
+      iets = true;
+      if (!eigen) { eigen = document.createElement(eigenBalans.tagName); eigen.setAttribute('data-be-dp', sleutel); dd.insertBefore(eigen, eigenBalans); }
+      zet(eigen, tekst, titel);
+      weg(eigenBalans, true);
+      if (volumeTekst !== null) {
+        if (!eigenVolume) {
+          eigenVolume = document.createElement('small'); eigenVolume.setAttribute('data-be-dp-vol', sleutel);
+          if (volume) eigenVolume.className = volume.className;
+          dd.insertBefore(document.createTextNode(' '), eigen.nextSibling); dd.insertBefore(eigenVolume, eigen.nextSibling.nextSibling);
+        }
+        zet(eigenVolume, volumeTekst, '');
+        weg(volume, true);
+      } else {
+        if (eigenVolume) eigenVolume.remove();
+        weg(volume, false);
+      }
+    }
+    // Een tegel van de plugin zelf, achteraan. inhoud = null haalt hem weg.
+    function extra(sleutel, kop, inhoud) {
+      var blok = lijst.querySelector('[data-be-dp-tegel="' + sleutel + '"]');
+      if (!inhoud) { if (blok) blok.remove(); return; }
+      iets = true;
+      if (!blok) {
+        blok = document.createElement('div'); blok.setAttribute('data-be-dp-tegel', sleutel);
+        var dt = document.createElement('dt'), dd = document.createElement('dd'), waarde = document.createElement('span'), klein = document.createElement('small');
+        waarde.setAttribute('data-be-dp', sleutel); klein.setAttribute('data-be-dp-vol', sleutel);
+        var voorbeeld = sectie.querySelector('[data-day-volume]');
+        if (voorbeeld) klein.className = voorbeeld.className;
+        dd.appendChild(waarde); dd.appendChild(document.createTextNode(' ')); dd.appendChild(klein);
+        blok.appendChild(dt); blok.appendChild(dd); lijst.appendChild(blok);
+      }
+      zet(blok.querySelector('dt'), kop, '');
+      zet(blok.querySelector('[data-be-dp]'), inhoud.waarde, inhoud.titel);
+      zet(blok.querySelector('[data-be-dp-vol]'), inhoud.klein || '', '');
+    }
+    var eigenMatch = u && u.match && (!balans || !balans.matchedDirection || balans.matchedDirection === u.match.richting) ? u.match : null;
+    var matchExport = eigenMatch ? eigenMatch.richting === 'export' : !!(balans && balans.matchedDirection === 'export');
+    tegel('averageImport', u ? u.gemImport : null, false, u ? u.importKwh : null, 'Gewogen naar kWh.');
+    tegel('averageExport', u ? u.gemExport : null, true, u ? u.exportKwh : null, 'Gewogen naar kWh.');
+    tegel('matchedPrice', eigenMatch ? eigenMatch.prijs : null, matchExport, eigenMatch ? eigenMatch.kwh : null,
+      matchExport ? 'De duurst verkochte kWh ter grootte van de inkoop.' : 'De goedkoopst ingekochte kWh ter grootte van de export.');
+    tegel('highestExport', u ? u.hoogsteExport : null, true, null, 'Kwartieren met minstens ' + beDagTegelsGetal(BE_DAGTEGEL_DREMPEL, 2) + ' kWh export.');
+    tegel('lowestImport', u ? u.laagsteImport : null, false, null, 'Kwartieren met minstens ' + beDagTegelsGetal(BE_DAGTEGEL_DREMPEL, 2) + ' kWh afname.');
+    extra('mediaanImport', 'Mediaan inkoopprijs', u && u.medImport !== null ? { waarde: prijs(u.medImport, false), klein: '(' + beDagTegelsGetal(u.geprijsdeImportKwh, 2) + ' kWh)',
+      titel: herkomst + 'De helft van de ingekochte kWh was goedkoper dan dit, de andere helft duurder. ' + stand } : null);
+    extra('mediaanExport', 'Mediaan exportprijs', u && u.medExport !== null ? { waarde: prijs(u.medExport, true), klein: '(' + beDagTegelsGetal(u.geprijsdeExportKwh, 2) + ' kWh)',
+      titel: herkomst + 'De helft van de verkochte kWh bracht minder op dan dit, de andere helft meer. ' + stand } : null);
+    var rte = beOvVerliesModel(beOvSettings.compare).rte, v = u ? beDagTegelsVerlies(u.accu, rte, aan) : null;
+    if (v) {
+      var eur = function (n, d) { return '€ ' + beDagTegelsGetal(n, d); };
+      var titel = 'Verlies: ' + beDagTegelsGetal(v.pct, 1) + '% van ' + beDagTegelsGetal(v.laadKwh, 1) + ' kWh geladen = ' + beDagTegelsGetal(v.kwh, 1) + ' kWh, × ' +
+        eur(v.laadprijs, 3) + ' gemiddelde laadprijs = ' + eur(v.eur, 2) + '. Laden uit het net telt tegen de inkoopprijs van dat kwartier, laden uit zon tegen de exportprijs. ' +
+        'Het rendement stel je in bij Financieel, "Tarieven en verliezen". ';
+      extra('verlies', 'Verliezen (' + beDagTegelsGetal(v.pct, v.pct % 1 ? 1 : 0) + '%)', { waarde: eur(v.eur, 2), klein: '(' + beDagTegelsGetal(v.kwh, 1) + ' kWh)', titel: titel + stand });
+    } else extra('verlies', '', null);
+    // Achter de kop: in welke prijzen het blok nu staat.
+    var kop = sectie.querySelector('h6'), merk = kop && kop.querySelector('[data-be-dp-stand]');
+    if (kop && iets) {
+      if (!merk) { merk = document.createElement('small'); merk.setAttribute('data-be-dp-stand', ''); kop.appendChild(merk); }
+      zet(merk, aan ? '· all-in' : '· kaal', stand);
+    } else if (merk) merk.remove();
+  }
+  // Elke drie seconden vanuit actueelOnderhoud: tonen is goedkoop, rekenen hooguit eens per minuut (en eens per
+  // kwartier-minuut zolang er nog geen volledige uitkomst is). De metingen komen uit BEHistorie; op Actueel haalt
+  // dat het hele venster toch al op voor het dagresultaat.
+  function beDagTegelsWerkBij() {
+    if (!KLANT || !document.getElementById('current-day-prices')) return;
+    beDagTegelsToon();
+    var nu = Date.now(), klaar = beDagTegels.uit && beDagTegels.uit.volledig;
+    if (beDagTegels.bezig || document.hidden || nu - beDagTegels.poging < (klaar ? 60000 : 15000)) return;
+    beDagTegels.poging = nu; beDagTegels.bezig = true;
+    var vanaf = nu - 86400000, klant = KLANT, u = new URL('/customer/current-history/api/', location.origin);
+    u.searchParams.set('installation', klant);
+    u.searchParams.set('start', String(vanaf));
+    u.searchParams.set('end', String(nu));
+    origFetch(u.href, { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      if (!j || !Array.isArray(j.rows) || KLANT !== klant) return;
+      var punten = beHistorieMetingen(j).map(function (r) { return { x: r.t, y: r.po }; });
+      var index = new Map();
+      actueelRijen.forEach(function (r) { if (r && Number.isFinite(r.start) && r.end - r.start === 900000) index.set(r.start, r); });
+      // Een ingepland kwartier met afname boven het plan heeft twee prijzen; de projectie geeft de gewogen prijs.
+      var projectie = actueelProjectieBereken(punten, actueelRijen, vanaf, nu, nu, true);
+      var gemengd = (projectie.gemengd && projectie.gemengd.perKwartier) || {};
+      beDagTegels.uit = beDagTegelsReken(punten, j.rows, function (start) {
+        var r = index.get(start);
+        return r ? { ki: gemengd[start] ? gemengd[start].kaal : r.ki, ke: r.ke } : null;
+      }, vanaf, nu);
+      beDagTegels.op = Date.now();
+      beDagTegelsToon();
+    }).catch(function (e) {
+      console.warn('[BE Actueel] prijzen afgelopen 24 uur:', e && e.message);
+    }).then(function () { beDagTegels.bezig = false; });
   }
 
   // 7.6: dezelfde dag zonder accu (beOvVandaag), uit de ruwe metingen die Actueel al ophaalt. Alleen opnieuw
@@ -4974,6 +5701,8 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     actueelBouwSchakelaar();
 
     actueelTekenDagEnergie();
+
+    beDagTegelsWerkBij();
 
     tariefZorgKnop();
 
@@ -11175,15 +11904,19 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     return true;
   }
 
-  if (
-    KLANT &&
-    KLANT !== 'account'
-  ) {
+  // 7.8: altijd installeren. Ook zonder bekend installatie-id moeten aanvragen aan current-history via
+  // BEHistorie lopen (de Coulombtelling gebruikt window.fetch); de rest gaat dan onveranderd naar de browser.
+  var beFetchVolledig =
+    !!KLANT &&
+    KLANT !== 'account';
+
+  {
     window.fetch =
       function (
         input,
         init
       ) {
+        // Balans geeft een URL-object mee (current_prices.js, de historie op Actueel); een Request heeft url.
         var url =
           typeof input === 'string'
             ? input
@@ -11192,8 +11925,20 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
                 typeof input.url ===
                   'string'
                   ? input.url
-                  : ''
+                  : (
+                      input &&
+                      typeof input.href ===
+                        'string'
+                        ? input.href
+                        : ''
+                    )
               );
+
+        if (!beFetchVolledig) {
+          return url.indexOf(BEHistorie.PAD) !== -1
+            ? origFetch(input, init)
+            : beNativeFetch(input, init);
+        }
 
         var p =
           origFetch(
@@ -11206,10 +11951,20 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
           p.then(function (resp) {
             if (!resp.ok) return;
             return resp.clone().json().then(function (j) {
+              // 7.8: een antwoord met alleen wijzigingen (quarterUpdates) is geen prijslijst.
+              if (!j || !Array.isArray(j.prices)) return;
               window.BECurrentTariffCache.remember(KLANT,j);
               if (isActueelPagina()) beOntvangLivePrijzen(j);
               beBewaarPrijzenLater(j);
             });
+          }).catch(function () {});
+        }
+
+        // 7.8: Balans' samenvatting van de afgelopen 24 uur, voor de tegels (beDagTegelsBalans).
+        if (url.indexOf('/customer/price-summary/api/') !== -1) {
+          p.then(function (resp) {
+            if (!resp.ok) return;
+            return resp.clone().json().then(beDagTegelsBalans);
           }).catch(function () {});
         }
 
