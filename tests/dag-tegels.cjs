@@ -38,22 +38,22 @@ const reken = (plan, prijs, opties) => { const r = dag(plan, opties); return c.r
 // daar telt het gemiddelde van beide. Met dezelfde waarde in de buurkwartieren valt dat weg; de tests hieronder
 // zetten daarom blokken van gelijke kwartieren naast elkaar of rekenen de overgang mee.
 
-// 1. Gemiddelde en mediaan zijn gewogen naar kWh.
+// 1. Het gemiddelde is gewogen naar kWh.
 // Kwartier 10 en 11: 8 kW afname tegen 0,10; kwartier 20 t/m 23: 1 kW tegen 0,30; de overgangen naar 0 W tellen half.
 let u = reken({ 10: { po: 8000 }, 11: { po: 8000 }, 20: { po: 1000 }, 21: { po: 1000 }, 22: { po: 1000 }, 23: { po: 1000 } },
   prijzen({ 9: { ki: 0.1 }, 10: { ki: 0.1 }, 11: { ki: 0.1 }, 19: { ki: 0.3 }, 20: { ki: 0.3 }, 21: { ki: 0.3 }, 22: { ki: 0.3 }, 23: { ki: 0.3 } }));
 // Elk blok levert precies vermogen × duur: de oploop in de minuut ervoor en de afloop in de laatste minuut heffen elkaar op.
 bijna(u.importKwh, 4 + 1, 'afname');
 bijna(u.gemImport, (4 * 0.1 + 1 * 0.3) / 5, 'gewogen gemiddelde');
-assert.equal(u.medImport, 0.1, 'de helft van de kWh ligt in het goedkope blok');
 assert.equal(u.laagsteImport, 0.1);
-assert.equal(u.exportKwh, 0); assert.equal(u.gemExport, null); assert.equal(u.medExport, null); assert.equal(u.hoogsteExport, null);
+assert.equal(u.exportKwh, 0); assert.equal(u.gemExport, null); assert.equal(u.hoogsteExport, null);
+assert.equal('medImport' in u || 'medExport' in u, false, 'de mediaan is weggehaald');
 assert.equal(u.match, null, 'zonder export valt er niets te koppelen');
 assert.equal(u.volledig, true);
 bijna(u.gemetenMs, 24 * 3600000);
-// Zonder weging zou de mediaan 0,30 zijn (vier van de zes kwartieren); met gelijke kWh ligt hij op de grens.
+// Zonder weging zou het gemiddelde 0,20 zijn (twee kwartieren); met gelijke kWh is het dat ook.
 u = reken({ 10: { po: 4000 }, 20: { po: 4000 } }, prijzen({ 9: { ki: 0.1 }, 10: { ki: 0.1 }, 19: { ki: 0.3 }, 20: { ki: 0.3 } }));
-assert.equal(u.medImport, 0.1, 'precies de helft: de laagste prijs waaronder de helft valt');
+bijna(u.gemImport, 0.2, 'gelijke kWh: het gewone gemiddelde');
 
 // 2. Afname en teruglevering apart, ook binnen één kwartier (nuldoorgang), en de uitersten alleen bij genoeg kWh.
 u = reken({ 4: { po: 6000 }, 5: { po: -6000 }, 40: { po: -100 }, 50: { po: 100 } },
@@ -63,7 +63,6 @@ bijna(u.importKwh, 6 * 0.25 - 6 / 60 / 2 + 6 / 60 / 4 + 0.1 * 0.25, 'afname');
 bijna(u.exportKwh, 6 * 0.25 + 6 / 60 / 4 - 6 / 60 / 2 + 0.1 * 0.25, 'teruglevering');
 assert.equal(u.laagsteImport, 0.12, '0,025 kWh tegen 0,01 telt niet als laagste prijs');
 assert.equal(u.hoogsteExport, 0.31, '0,025 kWh tegen 0,90 telt niet als hoogste prijs');
-assert.equal(u.medExport, 0.31);
 
 // 3. "Inkoopprijs verkochte stroom": de goedkoopste afname ter grootte van de export.
 u = reken({ 4: { po: 4000 }, 5: { po: 4000 }, 8: { po: 2000 }, 9: { po: 2000 }, 30: { po: -3000 }, 31: { po: -3000 } },
@@ -150,7 +149,7 @@ assert.equal(v, null, 'vijf van de zestien kWh (zon) zonder prijs is te veel');
 const half = dag(accuDag).map(r => (r.t < T0 + 6 * 3600000 ? { t: r.t, po: r.po } : r));
 u = c.reken(punten(half), half, accuPrijs, T0, T1);
 bijna(u.accu.laadKwh, 4, 'alleen het laden na zes uur'); bijna(u.importKwh, 11 + 1);
-// De medianen noemen de kWh waarover ze gaan: de afname en teruglevering met een prijs.
+// De afname en teruglevering met een prijs staan apart van de totalen.
 u = reken({ 10: { po: 4000 }, 11: { po: 4000 }, 20: { po: 4000 }, 30: { po: -2000 } }, prijzen({}, [20, 19]));
 bijna(u.geprijsdeImportKwh, 2); bijna(u.importKwh, 3); bijna(u.geprijsdeExportKwh, 0.5);
 
@@ -158,7 +157,7 @@ bijna(u.geprijsdeImportKwh, 2); bijna(u.importKwh, 3); bijna(u.geprijsdeExportKw
 bijna(c.bedrag(10 * 0.1 + 5 * 0.3, 15, false, true), 10 * allinAf(0.1) + 5 * allinAf(0.3));
 bijna(c.bedrag(10 * 0.1 + 5 * 0.3, 15, true, true), 10 * allinTerug(0.1) + 5 * allinTerug(0.3));
 assert.equal(c.bedrag(2.5, 15, false, false), 2.5); assert.equal(c.bedrag(0, 0, false, true), 0);
-// En dus ook voor gemiddelde, mediaan en uitersten: de volgorde van prijzen blijft gelijk.
+// En dus ook voor gemiddelde en uitersten: de volgorde van prijzen blijft gelijk.
 assert(allinAf(0.1) < allinAf(0.3) && allinTerug(0.1) < allinTerug(0.3));
 
 console.log('dag-tegels ok');

@@ -2546,7 +2546,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     }
     // Voor controle in de console: alleen aantallen en tijden, geen metingen.
     function status() {
-      var t = klok(), uit = { versie: 6, aanvragenLaatsteMinuut: leesTeller().length, wachtMs: Math.max(0, wachtTot() - t), installaties: [] };
+      var t = klok(), uit = { versie: 7, aanvragenLaatsteMinuut: leesTeller().length, wachtMs: Math.max(0, wachtTot() - t), installaties: [] };
       Object.keys(winkels).forEach(function (id) {
         var w = winkels[id];
         uit.installaties.push({ rijen: w.rijen.size, monsters: w.monsters.size,
@@ -4960,17 +4960,19 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
    * kaal. Daar valt geen nauwkeurige all-in prijs van te maken. De plugin rekent de tegels daarom zelf uit over
    * dezelfde 24 uur, uit de netstroom per kwartier (current-history via BEHistorie) en de kwartierprijzen die
    * Actueel al heeft (actueelRijen), en toont ze kaal of all-in met de schakelaar. Verzoek van de beheerder,
-   * 16-12-2026, met erbij: mediaan inkoop- en exportprijs en een tegel "Verliezen".
-   * - Gemiddelde: gewogen naar kWh. Mediaan: ook naar kWh (de helft van de kWh was goedkoper); een mediaan over
-   *   kwartieren zou vooral de vele kwartieren met een paar Wh sluipverbruik tellen.
+   * 16-12-2026, met erbij een tegel "Verliezen".
+   * - Gemiddelde: gewogen naar kWh. Een testversie had ook tegels met de mediaan (naar kWh); die lag vrijwel op het
+   *   gemiddelde en is op verzoek van de beheerder weer weggehaald voordat 7.8 uitkwam.
    * - Laagste inkoopprijs en hoogste exportprijs: alleen kwartieren met minstens BE_DAGTEGEL_DREMPEL kWh, de grens
    *   die Balans bij die tegels noemt ("Minimaal 0,10 kWh tegen dit tarief binnen één kwartier").
    * - "Inkoopprijs verkochte stroom": de goedkoopste ingekochte kWh ter grootte van de export (bij meer export dan
    *   import andersom, zoals Balans het blok dan noemt). Zo leest de plugin Balans' veld cheapestImportForExport;
-   *   hoe Balans het precies rekent is niet bekend.
-   * - Verliezen: zie beDagTegelsVerlies. De medianen noemen de kWh waarover ze gaan, zoals de gemiddelden.
+   *   hoe Balans het precies rekent is niet bekend. Het is de gunstigste toerekening, niet wat die stroom werkelijk
+   *   kostte: op 16-12-2026 bestond hij uit negentien kwartieren met enkele Wh sluipverbruik tegen lage
+   *   onbalansprijzen en voor de rest uit één ingepland kwartier. De tooltip zegt dat erbij.
+   * - Verliezen: zie beDagTegelsVerlies.
    * Alle prijzen worden kaal uitgerekend en pas bij het tonen omgezet: all-in is per kWh een vaste omrekening
-   * (actueelAllin), dus gemiddelde, mediaan en uitersten zijn exact om te rekenen.
+   * (actueelAllin), dus gemiddelde en uitersten zijn exact om te rekenen.
    * Heeft de plugin geen volledige 24 uur (minder dan 90% gemeten of meer dan 10% zonder prijs), dan blijven de
    * tegels van Balans staan; in de stand all-in worden Balans' afgeronde prijzen dan omgerekend en met ≈ getoond.
    * Balans' eigen elementen blijven ongemoeid: ze worden verborgen en de plugin zet zijn eigen ernaast. */
@@ -5020,12 +5022,6 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       return kwh > 0 ? lijst.reduce(function (s, v) { return s + v.kwh * v.prijs; }, 0) / kwh : null;
     }
     function oplopend(lijst) { return lijst.slice().sort(function (p, q) { return p.prijs - q.prijs; }); }
-    // De prijs waaronder de helft van de kWh ligt.
-    function mediaan(lijst) {
-      var helft = som(lijst) / 2, loop = 0, s = oplopend(lijst);
-      for (var n = 0; n < s.length; n++) { loop += s[n].kwh; if (loop >= helft) return s[n].prijs; }
-      return null;
-    }
     function uiterste(lijst, hoogste) {
       var groot = lijst.filter(function (v) { return v.kwh >= BE_DAGTEGEL_DREMPEL; }).map(function (v) { return v.prijs; });
       return groot.length ? (hoogste ? Math.max.apply(null, groot) : Math.min.apply(null, groot)) : null;
@@ -5039,7 +5035,6 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     var impKwh = som(imp), expKwh = som(exp);
     uit.geprijsdeImportKwh = impKwh; uit.geprijsdeExportKwh = expKwh;
     uit.gemImport = gemiddeld(imp); uit.gemExport = gemiddeld(exp);
-    uit.medImport = mediaan(imp); uit.medExport = mediaan(exp);
     uit.laagsteImport = uiterste(imp, false); uit.hoogsteExport = uiterste(exp, true);
     uit.match = !(impKwh > 0) || !(expKwh > 0) ? null
       : expKwh <= impKwh ? { richting: 'import', kwh: expKwh, prijs: eerste(oplopend(imp), expKwh) }
@@ -5094,8 +5089,8 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     var u = beDagTegels.uit;
     return { berekendSecondenGeleden: beDagTegels.op ? Math.round((Date.now() - beDagTegels.op) / 1000) : null, bezig: beDagTegels.bezig, balans: beDagTegels.balans,
       uit: u ? { volledig: u.volledig, gemetenUur: Math.round(u.gemetenMs / 36000) / 100, importKwh: u.importKwh, exportKwh: u.exportKwh,
-        importZonderPrijs: u.importZonderPrijs, exportZonderPrijs: u.exportZonderPrijs, gemImport: u.gemImport, gemExport: u.gemExport, medImport: u.medImport,
-        medExport: u.medExport, laagsteImport: u.laagsteImport, hoogsteExport: u.hoogsteExport, match: u.match, accu: u.accu } : null };
+        importZonderPrijs: u.importZonderPrijs, exportZonderPrijs: u.exportZonderPrijs, gemImport: u.gemImport, gemExport: u.gemExport,
+        laagsteImport: u.laagsteImport, hoogsteExport: u.hoogsteExport, match: u.match, accu: u.accu } : null };
   } };
   // Balans' eigen samenvatting (afgerond), meegelezen door de fetch-wrapper; terugval voor de stand all-in.
   function beDagTegelsBalans(j) {
@@ -5195,13 +5190,10 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     tegel('averageImport', u ? u.gemImport : null, false, u ? u.importKwh : null, 'Gewogen naar kWh.');
     tegel('averageExport', u ? u.gemExport : null, true, u ? u.exportKwh : null, 'Gewogen naar kWh.');
     tegel('matchedPrice', eigenMatch ? eigenMatch.prijs : null, matchExport, eigenMatch ? eigenMatch.kwh : null,
-      matchExport ? 'De duurst verkochte kWh ter grootte van de inkoop.' : 'De goedkoopst ingekochte kWh ter grootte van de export.');
+      matchExport ? 'De duurst verkochte kWh van de 24 uur, ter grootte van de inkoop: de gunstigste toerekening, niet wat die stroom werkelijk opbracht.'
+        : 'De goedkoopst ingekochte kWh van de 24 uur, ter grootte van de export: de gunstigste toerekening, niet wat de verkochte stroom werkelijk kostte.');
     tegel('highestExport', u ? u.hoogsteExport : null, true, null, 'Kwartieren met minstens ' + beDagTegelsGetal(BE_DAGTEGEL_DREMPEL, 2) + ' kWh export.');
     tegel('lowestImport', u ? u.laagsteImport : null, false, null, 'Kwartieren met minstens ' + beDagTegelsGetal(BE_DAGTEGEL_DREMPEL, 2) + ' kWh afname.');
-    extra('mediaanImport', 'Mediaan inkoopprijs', u && u.medImport !== null ? { waarde: prijs(u.medImport, false), klein: '(' + beDagTegelsGetal(u.geprijsdeImportKwh, 2) + ' kWh)',
-      titel: herkomst + 'De helft van de ingekochte kWh was goedkoper dan dit, de andere helft duurder. ' + stand } : null);
-    extra('mediaanExport', 'Mediaan exportprijs', u && u.medExport !== null ? { waarde: prijs(u.medExport, true), klein: '(' + beDagTegelsGetal(u.geprijsdeExportKwh, 2) + ' kWh)',
-      titel: herkomst + 'De helft van de verkochte kWh bracht minder op dan dit, de andere helft meer. ' + stand } : null);
     var rte = beOvVerliesModel(beOvSettings.compare).rte, v = u ? beDagTegelsVerlies(u.accu, rte, aan) : null;
     if (v) {
       var eur = function (n, d) { return '€ ' + beDagTegelsGetal(n, d); };

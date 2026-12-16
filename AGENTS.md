@@ -675,23 +675,28 @@ is this fix plus the tiles below, and that the work planned as 7.8 moves to 7.9.
   tiles itself over the last 24 hours from the grid power per quarter (`BEHistorie`) and the quarter prices Actueel
   already has (`actueelRijen`; a planned quarter with import above the plan uses the weighted price of
   `actueelProjectieBereken`). `beDagTegelsReken` works in bare prices; showing converts with `actueelAllin`, which is
-  exact for averages, medians and extremes because all-in is a fixed conversion per kWh.
+  exact for averages and extremes because all-in is a fixed conversion per kWh.
 - Balans' own elements are left alone: they are hidden (`data-be-dp-weg`) and the plugin puts its own next to them
   (`data-be-dp`). The plugin shows its own figures in both switch positions, with three decimals, and names Balans'
   rounded figure in the tooltip. Without a complete 24 hours (less than 90% measured or more than 10% of the energy
   without a price) Balans' tiles stay; in the all-in position their rounded prices are then converted and shown with ≈.
-- Averages and medians are weighted by kWh (maintainer asked for the medians). Lowest import and highest export price
-  only count quarters with at least 0.10 kWh (`BE_DAGTEGEL_DREMPEL`), the limit Balans names in the tooltip of those tiles. "Inkoopprijs verkochte stroom" is read as the
-  cheapest imported kWh up to the exported volume (the other way round with more export than import); how Balans
-  computes `cheapestImportForExport` is not known, and when Balans names the other direction its figure is used.
+- Averages are weighted by kWh. A test build also had tiles with the median import and export price (weighted by
+  kWh); they were practically equal to the averages and the maintainer had them removed before the release.
+- Lowest import and highest export price only count quarters with at least 0.10 kWh (`BE_DAGTEGEL_DREMPEL`), the
+  limit Balans names in the tooltip of those tiles.
+- "Inkoopprijs verkochte stroom" is read as the cheapest imported kWh up to the exported volume (the other way round
+  with more export than import); how Balans computes `cheapestImportForExport` is not known, and when Balans names
+  the other direction its figure is used. The maintainer did not trust the figure; checked live on 16-12-2026 it was
+  € 0.1093 for 2.67 kWh, next to Balans' 0.11: nineteen quarters with 5 to 9 Wh of standby import at low imbalance
+  prices (two of them negative) and 2.55 kWh from one planned quarter at € 0.1108. So it follows Balans' definition,
+  but it is the most favourable attribution, not what the sold energy cost; that is why it can lie below the lowest
+  import price, which ignores the small quarters. The tooltip says so.
 - Tile "Verliezen" (`beDagTegelsVerlies`): loss in kWh = (100% − `compare.rte`) of what the battery charged in the
   24 hours, as the 7.7 loss line; its cost = those kWh × the average charge price (charging from the grid at that
   quarter's import price, from solar at its export price). The 7.7 popup line prices the loss at the average import
   price of all import; this tile uses the charge price on purpose. A first test build also showed what the trade
   yielded and the net ("handel + € 1,19 · netto + € 0,42"); the maintainer found that line impossible to understand
   and had it removed the same evening. Do not bring it back in that form.
-- The two median tiles name the kWh they are taken over (the priced import and export), like the averages
-  (maintainer's request).
 - Planned day-ahead quarters count at the dynamic price (Balans' own, or the EPEX fill when Balans gives none) and
   import above the plan at the aFRR or imbalance price, exactly as in "Resultaat vandaag"; export counts at the
   imbalance or aFRR price.
