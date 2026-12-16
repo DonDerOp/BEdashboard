@@ -1,5 +1,16 @@
 # Changelog
 
+## 7.8 — 17 december 2026
+
+- Reparatie na de wijziging van Balans op 16 december 2026. Balans staat op de meetgegevens nog maar ongeveer drie aanvragen per minuut toe, over alle tabbladen samen. De plugin vroeg ze vaker op, waardoor de vermogensgrafiek, de dagtotalen, "Resultaat vandaag", de Coulombtelling, de prijslabels en de voorspelling leeg bleven. De plugin leest nu de antwoorden van het dashboard zelf mee, bewaart de metingen in de browser en vraagt alleen nog zelf iets op als dat nodig is.
+- "Prijzen afgelopen 24 uur" (nieuw blok van Balans) loopt mee met de schakelaar All-in prijzen. Balans rondt die prijzen af op hele centen; de plugin rekent ze zelf uit op drie decimalen. Bij de hoogste exportprijs en de laagste inkoopprijs staat om hoeveel kWh het ging.
+- "Inkoopprijs verkochte stroom" in dat blok rekent anders dan Balans. Balans telt alleen de goedkoopste ingekochte kWh, ter grootte van wat je verkocht, en geen verlies; die prijs ligt daardoor altijd onder je gemiddelde inkoopprijs. De plugin rekent met de gemiddelde inkoopprijs en met het omvormerverlies: voor elke verkochte kWh is meer ingekocht dan er weer uit komt (bij 85% rendement 1,18 kWh), dus de prijs is de gemiddelde inkoopprijs gedeeld door het rendement.
+- Nieuw in dat blok: "Verliezen", het omvormerverlies van de afgelopen 24 uur in kWh en euro, en "Handelswinst": wat je verkocht maal het verschil tussen de gemiddelde exportprijs en de inkoopprijs van de verkochte stroom. Het rendement stel je in bij Financieel, "Tarieven en verliezen".
+- Bij elke tegel staat een (i) met de opbouw van het cijfer en, waar dat afwijkt, het cijfer van Balans. Wijs hem aan met de muis of tik erop.
+- Opgelost: "Voorschotten en contract" in Financieel sloeg soms niets op, zonder melding, bijvoorbeeld met tarieven van vijf decimalen. Het formulier slaat nu op of zegt in rood wat er niet klopt.
+- Bij het uitbrengen van deze versie lijkt Balans de geplande EPEX-inkoop in de voorspelling voorlopig te hebben uitgeschakeld: op Voorspelling staan geen ingeplande kwartieren meer, ook niet in de eigen SOC-lijn van Balans. Dat ligt niet aan de plugin; de EPEX-prijslijn staat er nog wel. Ik houd in de gaten hoe dit zich verder ontwikkelt.
+- Herlaad na het bijwerken alle open dashboard-tabbladen. Met Actueel in twee tabbladen tegelijk gaat het dashboard van Balans zelf over de limiet; dan blijft de grafiek soms leeg.
+
 ## 7.7 — 10 december 2026
 
 - Nieuw: omvormerverlies. In Resultaten staat na "Batterij (laden/ontladen)" een kolom met hoeveel energie bij laden en ontladen verloren ging, wat dat kostte en welke spread er nodig was om na het verlies nog winst te maken. In de popup van "Resultaat vandaag" staat dezelfde regel voor vandaag. Het verlies is 100% min het "Rendement laden en ontladen samen" bij Tarieven en verliezen (standaard 85%, dus 15% verlies).
