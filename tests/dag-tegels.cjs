@@ -10,7 +10,7 @@ function tussen(eerste, laatste) {
 const c = { Map, Math, Number, Array, Object, BTW: 1.21, EB: 0.11085, OPSLAG: 0.02, ACTUEEL_SALDEERT: true };
 vm.createContext(c);
 vm.runInContext(tussen('  function actueelAllin(', '  var ACTUEEL_BRIDGE_CODE ='), c);
-vm.runInContext(tussen('  var BE_DAGTEGEL_DREMPEL = ', '  var beDagTegels = {') + '\nthis.reken = beDagTegelsReken; this.verlies = beDagTegelsVerlies; this.bedrag = beDagTegelsBedrag; this.verkocht = beDagTegelsVerkocht;', c);
+vm.runInContext(tussen('  var BE_DAGTEGEL_DREMPEL = ', '  var beDagTegels = {') + '\nthis.reken = beDagTegelsReken; this.verlies = beDagTegelsVerlies; this.bedrag = beDagTegelsBedrag; this.verkocht = beDagTegelsVerkocht; this.handel = beDagTegelsHandel;', c);
 const KW = 900000, MIN = 60000, T0 = Date.parse('2026-12-15T23:00:00Z'), T1 = T0 + 24 * 3600000;
 const bijna = (a, b, m) => assert(Math.abs(a - b) < 1e-9, (m || '') + ' ' + a + ' ≠ ' + b);
 const allinAf = p => p * 1.21 + 0.02 + 0.11085, allinTerug = p => p * 1.21 - 0.02 + 0.11085;
@@ -45,7 +45,8 @@ let u = reken({ 10: { po: 8000 }, 11: { po: 8000 }, 20: { po: 1000 }, 21: { po: 
 // Elk blok levert precies vermogen × duur: de oploop in de minuut ervoor en de afloop in de laatste minuut heffen elkaar op.
 bijna(u.importKwh, 4 + 1, 'afname');
 bijna(u.gemImport, (4 * 0.1 + 1 * 0.3) / 5, 'gewogen gemiddelde');
-assert.equal(u.laagsteImport, 0.1);
+assert.equal(u.laagsteImport, 0.1); bijna(u.laagsteImportKwh, 4 - 8 / 60 / 2, 'beide kwartieren van 0,10 samen; de oploopminuut ervoor (0,07 kWh in kwartier 9) is te weinig om mee te tellen');
+assert.equal(u.hoogsteExportKwh, null);
 assert.equal(u.exportKwh, 0); assert.equal(u.gemExport, null); assert.equal(u.hoogsteExport, null);
 assert.equal('medImport' in u || 'medExport' in u, false, 'de mediaan is weggehaald');
 assert.equal('match' in u, false, 'de koppeling aan de goedkoopste afname is weggehaald');
@@ -63,6 +64,12 @@ bijna(u.importKwh, 6 * 0.25 - 6 / 60 / 2 + 6 / 60 / 4 + 0.1 * 0.25, 'afname');
 bijna(u.exportKwh, 6 * 0.25 + 6 / 60 / 4 - 6 / 60 / 2 + 0.1 * 0.25, 'teruglevering');
 assert.equal(u.laagsteImport, 0.12, '0,025 kWh tegen 0,01 telt niet als laagste prijs');
 assert.equal(u.hoogsteExport, 0.31, '0,025 kWh tegen 0,90 telt niet als hoogste prijs');
+// De kWh erbij: alleen van de kwartieren met die prijs die zelf groot genoeg zijn. Kwartier 4: veertien minuten op
+// 6 kW en de helft van de laatste minuut als afname (0,025 kWh); de 0,05 kWh in de minuut ervoor (kwartier 3, ook
+// 0,12) is te weinig. Kwartier 5: veertien minuten op 6 kW en de afloop naar 0 W; de 0,025 kWh export aan het eind
+// van kwartier 4 (ook 0,31) is te weinig.
+bijna(u.laagsteImportKwh, 14 * 6 / 60 + 6 / 60 / 4, 'kwartier 4');
+bijna(u.hoogsteExportKwh, 14 * 6 / 60 + 6 / 60 / 2, 'kwartier 5');
 
 // 3. "Inkoopprijs verkochte stroom": de gemiddelde inkoopprijs gedeeld door het rendement. Voor elke verkochte kWh
 // is 1 / rendement kWh ingekocht.
@@ -84,6 +91,20 @@ bijna(c.verkocht(-0.01, 2, 0.8).prijs, -0.0125);
 // Niets verkocht, geen prijs of geen rendement: geen cijfer.
 assert.equal(c.verkocht(0.2, 0, 0.85), null); assert.equal(c.verkocht(null, 1, 0.85), null); assert.equal(c.verkocht(NaN, 1, 0.85), null);
 assert.equal(c.verkocht(0.2, 1, 0), null); assert.equal(c.verkocht(0.2, undefined, 0.85), null);
+// Handelswinst: verkochte kWh × (gemiddelde exportprijs − inkoopprijs verkochte stroom), na te rekenen uit de tegels.
+vk = c.verkocht(0.17, 2, 0.85);
+let hw = c.handel(0.3, vk);
+bijna(hw.eur, 2 * (0.3 - 0.2)); bijna(hw.kwh, 2); bijna(hw.exportprijs, 0.3); bijna(hw.inkoopprijs, 0.2);
+bijna(hw.eur, 2 * 0.3 - (2 / 0.85) * 0.17, 'opbrengst min wat er voor die kWh is ingekocht');
+// Verlies bij een verkoopprijs onder de inkoopprijs na verlies; precies nul op de grens.
+assert(c.handel(0.19, vk).eur < 0); bijna(c.handel(0.2, vk).eur, 0);
+// Zonder verlies: het gewone verschil.
+bijna(c.handel(0.3, c.verkocht(0.17, 2, 1)).eur, 2 * 0.13);
+// All-in met de cijfers van 16-12-2026: de verkochte stroom kostte net iets meer dan hij opbracht.
+hw = c.handel(allinTerug(0.2), c.verkocht(allinAf(0.1278), 2.63, 0.85));
+assert(hw.eur < 0 && hw.eur > -0.02, 'ongeveer een cent verlies: ' + hw.eur);
+// Niets verkocht of geen exportprijs: geen tegel.
+assert.equal(c.handel(0.3, null), null); assert.equal(c.handel(null, vk), null); assert.equal(c.handel(NaN, vk), null);
 
 // 4. Volledig alleen met genoeg metingen en prijzen.
 u = reken({ 10: { po: 4000 } }, prijzen(), { zonder: [[T0 + 2 * 3600000, T0 + 5 * 3600000]] });

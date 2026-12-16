@@ -689,7 +689,8 @@ is this fix plus the tiles below, and that the work planned as 7.8 moves to 7.9.
 - Averages are weighted by kWh. A test build also had tiles with the median import and export price (weighted by
   kWh); they were practically equal to the averages and the maintainer had them removed before the release.
 - Lowest import and highest export price only count quarters with at least 0.10 kWh (`BE_DAGTEGEL_DREMPEL`), the
-  limit Balans names in the tooltip of those tiles.
+  limit Balans names in the tooltip of those tiles. Behind the price stands the kWh of the quarter (or quarters) with
+  exactly that price (maintainer's request, 17-12-2026).
 - "Inkoopprijs verkochte stroom" (`beDagTegelsVerkocht`; maintainer's decisions of 17-12-2026): the average import
   price of the 24 hours divided by `compare.rte`, because for every kWh sold 1 / rte kWh was bought. Balans' own
   figure there is `cheapestImportForExport`: the cheapest imported kWh up to the exported volume, without loss.
@@ -701,6 +702,18 @@ is this fix plus the tiles below, and that the work planned as 7.8 moves to 7.9.
   assumes the energy sold came from the battery; solar fed in directly was not bought. When Balans labels the tile
   "Verkoopprijs ingekochte stroom" (more export than import) Balans' figure stays. Until the plugin has its own figure the tile shows "…", never
   Balans' figure, not even converted to all-in.
+- Tile "Handelswinst" (`beDagTegelsHandel`; maintainer's request, 17-12-2026): the kWh sold × (average export price −
+  "Inkoopprijs verkochte stroom"), both as the tiles next to it show them, so it can be recomputed from the tiles; the
+  loss is inside the purchase price. Only what was sold to the grid counts, not what the battery delivered to the
+  house. In bare prices the € 0.02 surcharge on both sides is not in it, so bare looks better than all-in. Seen live
+  on 17-12-2026 all-in: sold energy cost € 0.336 and yielded € 0.333 per kWh.
+- The explanation of each tile is behind an (i) (`details`/`summary`, class `be-dp-info`): hover or tap, as with
+  "Resultaat vandaag" (maintainer's request, 17-12-2026). The first builds used `title` tooltips, which the maintainer
+  did not find and which do not exist on a phone. Balans rewrites the text of its own `dt` and value elements, so the
+  (i) sits in the `dd`, never in Balans' label. The content of a closed `details` cannot be shown with CSS alone: a
+  first build relied on `:hover` and only opened on a click. Handlers on the document open it on `pointerover` of a
+  mouse and close it on `pointerout`, a click pins it, and a click elsewhere or Escape closes it, as
+  `actueelResultaatInfoBediening` does for the day result.
 - Tile "Verliezen" (`beDagTegelsVerlies`): loss in kWh = (100% − `compare.rte`) of what the battery charged in the
   24 hours, as the 7.7 loss line; its cost = those kWh × the average charge price (charging from the grid at that
   quarter's import price, from solar at its export price). The 7.7 popup line prices the loss at the average import
@@ -716,6 +729,18 @@ is this fix plus the tiles below, and that the work planned as 7.8 moves to 7.9.
   0.20 / 0.11 / 0.22 / 0.11; Balans' import volume was about 2 kWh lower while the battery charged at 13 kW, so its
   figure seems to run a few minutes behind.
 - `tests/dag-tegels.cjs` covers the calculation. The part that writes the tiles has no automated test.
+
+### "Voorschotten en contract" would not save
+
+- Moved here from the 7.9 work at the maintainer's request (17-12-2026), as a bug fix. Reported for 7.7 on
+  11-12-2026: the advance kept returning to its old value. The form now has `novalidate`, every amount has
+  `step="any"` (the amount inputs of "Wijzigingen maandbedrag" and of the actual payments still had step 0.01, the
+  latter inside a collapsed `details` where the browser cannot show its message and saves nothing), the handler
+  rejects an empty or unreadable number instead of reading it as zero, an energy tax above € 10 per kWh is refused,
+  and a failure shows "Niet opgeslagen: …" in red next to the button. The reporter got it to save by shortening the
+  year rates to four decimals; why the browser refused five decimals on inputs marked `step="any"` was not found.
+  The old copies `src/dashboard.js` and `src/financial-beta.js` lost their four-decimal step too.
+  `tests/instellingen-formulier.cjs` covers it. Not seen failing or succeeding live by the maintainer's own hand.
 
 ### Review and tests
 
