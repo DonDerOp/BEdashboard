@@ -488,6 +488,19 @@ const sync = async o => { const u = new URL(PAD + '?installation=test&sync=1'); 
   const bewaardOp = idb.get('test').op;
   p2.c.document.hidden = true; p2.luisteraars.visibilitychange(); await p2.rust();
   assert(idb.get('test').op > bewaardOp, 'opnieuw bewaard bij verbergen');
+  // dekking() noemt het laatst gedekte stuk zonder iets op te vragen; precies dat stuk komt daarna uit het
+  // geheugen, ook als het eind al minuten oud is (voor de snelle eerste uitkomst van de tegels).
+  await p2.verder(10 * MIN);
+  let p2b = opzet({ actueel: true, idb, klok: deelKlok, opslag: deelOpslag, netGeladen: true });
+  const stuk = await p2b.c.H.dekking('test');
+  assert.equal(stuk.van, idb.get('test').dekking[0].van); assert.equal(stuk.tot, idb.get('test').dekking.at(-1).tot);
+  assert(deelKlok.nu - stuk.tot > 9 * MIN, 'het eind is ruim negen minuten oud');
+  a = await lees(await p2b.vraag(stuk.tot - 24 * UUR, stuk.tot));
+  assert.equal(p2b.net.length, 0, 'niets opgevraagd, ook niet vlak na het laden');
+  assert.equal(a.status, 200); assert.equal(a.body.beHistorie, 'geheugen');
+  assert.equal(a.body.rows.at(-1).t, Math.floor(stuk.tot / MIN) * MIN); assert.equal(a.body.rows[0].t, Math.ceil((stuk.tot - 24 * UUR) / MIN) * MIN);
+  // Zonder bewaarde metingen is er geen stuk.
+  assert.equal(await opzet().c.H.dekking('test'), null);
   // Acht uur later: Balans dekt de laatste zes uur, het bewaarde houdt eerder op. De eigen aanvraag vult alleen
   // het gat, vanaf vijf minuten voor het eind van het bewaarde.
   deelKlok.nu = T0 + 8 * UUR;

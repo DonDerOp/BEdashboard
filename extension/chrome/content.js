@@ -2546,7 +2546,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     }
     // Voor controle in de console: alleen aantallen en tijden, geen metingen.
     function status() {
-      var t = klok(), uit = { versie: 7, aanvragenLaatsteMinuut: leesTeller().length, wachtMs: Math.max(0, wachtTot() - t), installaties: [] };
+      var t = klok(), uit = { versie: 8, aanvragenLaatsteMinuut: leesTeller().length, wachtMs: Math.max(0, wachtTot() - t), installaties: [] };
       Object.keys(winkels).forEach(function (id) {
         var w = winkels[id];
         uit.installaties.push({ rijen: w.rijen.size, monsters: w.monsters.size,
@@ -2555,7 +2555,16 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       });
       return uit;
     }
-    return { PAD: PAD, fetch: haalAntwoord, status: status };
+    // Het aaneengesloten stuk dat het geheugen het laatst dekt ({van, tot}) of null, zonder iets op te vragen. Wie
+    // meteen iets wil tonen, vraagt daarna precies dat stuk: dat komt altijd uit het geheugen.
+    function laatsteDekking(id) {
+      var w = winkel(id);
+      return w.hersteld.then(function () {
+        var d = w.dekking[w.dekking.length - 1];
+        return d ? { van: d.van, tot: d.tot } : null;
+      });
+    }
+    return { PAD: PAD, fetch: haalAntwoord, status: status, dekking: laatsteDekking };
   })();
   window.BEHistorie = { status: BEHistorie.status };
   var beApiPending = new Map(), beApiCache = new Map();
@@ -5083,11 +5092,13 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     var laadprijs = laadEur / laadGeprijsd, kwh = (1 - rte) * acc.laadKwh;
     return { pct: Math.round((1 - rte) * 1000) / 10, laadKwh: acc.laadKwh, kwh: kwh, laadprijs: laadprijs, eur: kwh * laadprijs };
   }
-  var beDagTegels = { uit: null, op: 0, poging: 0, bezig: false, balans: null };
+  var beDagTegels = { uit: null, op: 0, poging: 0, bezig: false, balans: null, snel: 0, snelKeer: 0, snelBezig: false };
+  var BE_DAGTEGEL_OUD = 900000;   // zo oud mag het eind van de bewaarde metingen zijn voor een eerste, snelle uitkomst
   // Voor controle in de console: de kale uitkomst van de laatste berekening en wat Balans meldde.
   window.BEDagTegels = { status: function () {
     var u = beDagTegels.uit;
-    return { berekendSecondenGeleden: beDagTegels.op ? Math.round((Date.now() - beDagTegels.op) / 1000) : null, bezig: beDagTegels.bezig, balans: beDagTegels.balans,
+    return { berekendSecondenGeleden: beDagTegels.op ? Math.round((Date.now() - beDagTegels.op) / 1000) : null, bezig: beDagTegels.bezig, snellePogingen: beDagTegels.snelKeer,
+      totSecondenGeleden: beDagTegels.uit ? Math.round((Date.now() - beDagTegels.uit.tot) / 1000) : null, balans: beDagTegels.balans,
       uit: u ? { volledig: u.volledig, gemetenUur: Math.round(u.gemetenMs / 36000) / 100, importKwh: u.importKwh, exportKwh: u.exportKwh,
         importZonderPrijs: u.importZonderPrijs, exportZonderPrijs: u.exportZonderPrijs, gemImport: u.gemImport, gemExport: u.gemExport,
         laagsteImport: u.laagsteImport, hoogsteExport: u.hoogsteExport, match: u.match, accu: u.accu } : null };
@@ -5209,32 +5220,67 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       zet(merk, aan ? '· all-in' : '· kaal', stand);
     } else if (merk) merk.remove();
   }
+  // De metingen van [vanaf, tot] uit BEHistorie; null als die er niet zijn.
+  function beDagTegelsHaal(klant, vanaf, tot) {
+    var u = new URL('/customer/current-history/api/', location.origin);
+    u.searchParams.set('installation', klant);
+    u.searchParams.set('start', String(vanaf));
+    u.searchParams.set('end', String(tot));
+    return origFetch(u.href, { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) { return j && Array.isArray(j.rows) ? j : null; });
+  }
+  // De kale uitkomst over [vanaf, tot] uit het antwoord j van BEHistorie en de kwartierprijzen van Actueel.
+  function beDagTegelsUit(j, vanaf, tot) {
+    var punten = beHistorieMetingen(j).map(function (r) { return { x: r.t, y: r.po }; });
+    var index = new Map();
+    actueelRijen.forEach(function (r) { if (r && Number.isFinite(r.start) && r.end - r.start === 900000) index.set(r.start, r); });
+    // Een ingepland kwartier met afname boven het plan heeft twee prijzen; de projectie geeft de gewogen prijs.
+    var projectie = actueelProjectieBereken(punten, actueelRijen, vanaf, tot, tot, true);
+    var gemengd = (projectie.gemengd && projectie.gemengd.perKwartier) || {};
+    return beDagTegelsReken(punten, j.rows, function (start) {
+      var r = index.get(start);
+      return r ? { ki: gemengd[start] ? gemengd[start].kaal : r.ki, ke: r.ke } : null;
+    }, vanaf, tot);
+  }
   // Elke drie seconden vanuit actueelOnderhoud: tonen is goedkoop, rekenen hooguit eens per minuut (en eens per
-  // kwartier-minuut zolang er nog geen volledige uitkomst is). De metingen komen uit BEHistorie; op Actueel haalt
-  // dat het hele venster toch al op voor het dagresultaat.
+  // kwart minuut zolang er nog geen volledige uitkomst is). De metingen komen uit BEHistorie; op Actueel haalt dat
+  // het hele venster toch al op voor het dagresultaat.
+  // Verse metingen zijn er na het laden pas als Balans' eigen pagina haar eerste antwoord heeft, en bij drukte
+  // later (zie BEHistorie). Daarom eerst een snelle uitkomst uit wat het geheugen al heeft (bewaard door de vorige
+  // pagina): de 24 uur tot waar die metingen ophouden, als dat hooguit BE_DAGTEGEL_OUD geleden is. Een gemiddelde
+  // over 24 uur verandert in die tijd nauwelijks, en de verse uitkomst vervangt hem zodra die er is. Hooguit tien
+  // pogingen per pagina, en pas als de kwartierprijzen er zijn (verzoek van de beheerder, 16-12-2026: de tegels
+  // verschenen soms pas na een halve minuut).
   function beDagTegelsWerkBij() {
     if (!KLANT || !document.getElementById('current-day-prices')) return;
     beDagTegelsToon();
-    var nu = Date.now(), klaar = beDagTegels.uit && beDagTegels.uit.volledig;
-    if (beDagTegels.bezig || document.hidden || nu - beDagTegels.poging < (klaar ? 60000 : 15000)) return;
+    var nu = Date.now(), klant = KLANT, klaar = beDagTegels.uit && beDagTegels.uit.volledig;
+    if (document.hidden) return;
+    if (!klaar && !beDagTegels.snelBezig && beDagTegels.snelKeer < 10 && actueelRijen.length && nu - beDagTegels.snel >= 3000) {
+      beDagTegels.snel = nu; beDagTegels.snelBezig = true;
+      BEHistorie.dekking(klant).then(function (d) {
+        if (!d || Date.now() - d.tot > BE_DAGTEGEL_OUD || d.van > d.tot - 86400000 + 300000) return null;
+        beDagTegels.snelKeer++;
+        return beDagTegelsHaal(klant, d.tot - 86400000, d.tot).then(function (j) {
+          if (!j || KLANT !== klant || (beDagTegels.uit && beDagTegels.uit.volledig)) return;
+          var uit = beDagTegelsUit(j, d.tot - 86400000, d.tot);
+          if (!uit.volledig) return;
+          beDagTegels.uit = uit; beDagTegels.op = Date.now();
+          beDagTegelsToon();
+        });
+      }).catch(function (e) {
+        console.warn('[BE Actueel] prijzen afgelopen 24 uur (snel):', e && e.message);
+      }).then(function () { beDagTegels.snelBezig = false; });
+    }
+    if (beDagTegels.bezig || nu - beDagTegels.poging < (klaar ? 60000 : 15000)) return;
     beDagTegels.poging = nu; beDagTegels.bezig = true;
-    var vanaf = nu - 86400000, klant = KLANT, u = new URL('/customer/current-history/api/', location.origin);
-    u.searchParams.set('installation', klant);
-    u.searchParams.set('start', String(vanaf));
-    u.searchParams.set('end', String(nu));
-    origFetch(u.href, { credentials: 'same-origin', cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
-      if (!j || !Array.isArray(j.rows) || KLANT !== klant) return;
-      var punten = beHistorieMetingen(j).map(function (r) { return { x: r.t, y: r.po }; });
-      var index = new Map();
-      actueelRijen.forEach(function (r) { if (r && Number.isFinite(r.start) && r.end - r.start === 900000) index.set(r.start, r); });
-      // Een ingepland kwartier met afname boven het plan heeft twee prijzen; de projectie geeft de gewogen prijs.
-      var projectie = actueelProjectieBereken(punten, actueelRijen, vanaf, nu, nu, true);
-      var gemengd = (projectie.gemengd && projectie.gemengd.perKwartier) || {};
-      beDagTegels.uit = beDagTegelsReken(punten, j.rows, function (start) {
-        var r = index.get(start);
-        return r ? { ki: gemengd[start] ? gemengd[start].kaal : r.ki, ke: r.ke } : null;
-      }, vanaf, nu);
-      beDagTegels.op = Date.now();
+    var vanaf = nu - 86400000;
+    beDagTegelsHaal(klant, vanaf, nu).then(function (j) {
+      if (!j || KLANT !== klant) return;
+      var uit = beDagTegelsUit(j, vanaf, nu);
+      // Een onvolledige verse uitkomst vervangt een volledige snelle niet.
+      if (!uit.volledig && beDagTegels.uit && beDagTegels.uit.volledig) return;
+      beDagTegels.uit = uit; beDagTegels.op = Date.now();
       beDagTegelsToon();
     }).catch(function (e) {
       console.warn('[BE Actueel] prijzen afgelopen 24 uur:', e && e.message);

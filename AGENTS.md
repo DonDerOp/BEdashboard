@@ -680,6 +680,12 @@ is this fix plus the tiles below, and that the work planned as 7.8 moves to 7.9.
   (`data-be-dp`). The plugin shows its own figures in both switch positions, with three decimals, and names Balans'
   rounded figure in the tooltip. Without a complete 24 hours (less than 90% measured or more than 10% of the energy
   without a price) Balans' tiles stay; in the all-in position their rounded prices are then converted and shown with ≈.
+- The tiles used to appear only when fresh measurements were in, which after loading means after the first answer
+  of Balans' own page and under contention up to a minute later (reported by the maintainer, 16-12-2026). Now a first
+  result is computed at once from what the memory already holds (`BEHistorie.dekking`, kept in IndexedDB by the
+  previous page): the 24 hours up to where those measurements end, if that is at most 15 minutes ago
+  (`BE_DAGTEGEL_OUD`), at most ten tries per page and only once the quarter prices are there. The fresh result
+  replaces it; an incomplete fresh result does not replace a complete quick one.
 - Averages are weighted by kWh. A test build also had tiles with the median import and export price (weighted by
   kWh); they were practically equal to the averages and the maintainer had them removed before the release.
 - Lowest import and highest export price only count quarters with at least 0.10 kWh (`BE_DAGTEGEL_DREMPEL`), the
