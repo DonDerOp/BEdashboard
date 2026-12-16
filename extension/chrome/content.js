@@ -2546,7 +2546,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     }
     // Voor controle in de console: alleen aantallen en tijden, geen metingen.
     function status() {
-      var t = klok(), uit = { versie: 8, aanvragenLaatsteMinuut: leesTeller().length, wachtMs: Math.max(0, wachtTot() - t), installaties: [] };
+      var t = klok(), uit = { versie: 11, aanvragenLaatsteMinuut: leesTeller().length, wachtMs: Math.max(0, wachtTot() - t), installaties: [] };
       Object.keys(winkels).forEach(function (id) {
         var w = winkels[id];
         uit.installaties.push({ rijen: w.rijen.size, monsters: w.monsters.size,
@@ -4974,11 +4974,9 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
    *   gemiddelde en is op verzoek van de beheerder weer weggehaald voordat 7.8 uitkwam.
    * - Laagste inkoopprijs en hoogste exportprijs: alleen kwartieren met minstens BE_DAGTEGEL_DREMPEL kWh, de grens
    *   die Balans bij die tegels noemt ("Minimaal 0,10 kWh tegen dit tarief binnen één kwartier").
-   * - "Inkoopprijs verkochte stroom": de goedkoopste ingekochte kWh ter grootte van de export (bij meer export dan
-   *   import andersom, zoals Balans het blok dan noemt). Zo leest de plugin Balans' veld cheapestImportForExport;
-   *   hoe Balans het precies rekent is niet bekend. Het is de gunstigste toerekening, niet wat die stroom werkelijk
-   *   kostte: op 16-12-2026 bestond hij uit negentien kwartieren met enkele Wh sluipverbruik tegen lage
-   *   onbalansprijzen en voor de rest uit één ingepland kwartier. De tooltip zegt dat erbij.
+   * - "Inkoopprijs verkochte stroom": zie beDagTegelsVerkocht. Balans' eigen cijfer daar (cheapestImportForExport)
+   *   is de goedkoopste ingekochte kWh ter grootte van de export; de plugin rekent met de gemiddelde inkoopprijs en
+   *   het omvormerverlies.
    * - Verliezen: zie beDagTegelsVerlies.
    * Alle prijzen worden kaal uitgerekend en pas bij het tonen omgezet: all-in is per kWh een vaste omrekening
    * (actueelAllin), dus gemiddelde en uitersten zijn exact om te rekenen.
@@ -5030,24 +5028,14 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       var kwh = som(lijst);
       return kwh > 0 ? lijst.reduce(function (s, v) { return s + v.kwh * v.prijs; }, 0) / kwh : null;
     }
-    function oplopend(lijst) { return lijst.slice().sort(function (p, q) { return p.prijs - q.prijs; }); }
     function uiterste(lijst, hoogste) {
       var groot = lijst.filter(function (v) { return v.kwh >= BE_DAGTEGEL_DREMPEL; }).map(function (v) { return v.prijs; });
       return groot.length ? (hoogste ? Math.max.apply(null, groot) : Math.min.apply(null, groot)) : null;
-    }
-    // Gemiddelde prijs van de eerste kwh uit de lijst, in de gegeven volgorde.
-    function eerste(lijst, kwh) {
-      var rest = kwh, eur = 0;
-      for (var n = 0; n < lijst.length && rest > 0; n++) { var deel = Math.min(rest, lijst[n].kwh); eur += deel * lijst[n].prijs; rest -= deel; }
-      return kwh > rest ? eur / (kwh - rest) : null;
     }
     var impKwh = som(imp), expKwh = som(exp);
     uit.geprijsdeImportKwh = impKwh; uit.geprijsdeExportKwh = expKwh;
     uit.gemImport = gemiddeld(imp); uit.gemExport = gemiddeld(exp);
     uit.laagsteImport = uiterste(imp, false); uit.hoogsteExport = uiterste(exp, true);
-    uit.match = !(impKwh > 0) || !(expKwh > 0) ? null
-      : expKwh <= impKwh ? { richting: 'import', kwh: expKwh, prijs: eerste(oplopend(imp), expKwh) }
-      : { richting: 'export', kwh: impKwh, prijs: eerste(oplopend(exp).reverse(), impKwh) };
     // Accu: wat hij laadde en wat dat kostte. Laden uit het net telt tegen de inkoopprijs van dat kwartier, laden
     // uit zon tegen de exportprijs (dat had de zon anders opgebracht). Per paar metingen, met het gemiddelde van
     // beide; sommen in kWh en in kWh × kale prijs, zodat het tonen kan omrekenen.
@@ -5092,6 +5080,20 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     var laadprijs = laadEur / laadGeprijsd, kwh = (1 - rte) * acc.laadKwh;
     return { pct: Math.round((1 - rte) * 1000) / 10, laadKwh: acc.laadKwh, kwh: kwh, laadprijs: laadprijs, eur: kwh * laadprijs };
   }
+  /* De tegel "Inkoopprijs verkochte stroom" (keuze van de beheerder, 17-12-2026). Balans toont daar de prijs van
+   * de goedkoopste ingekochte kWh ter grootte van de export (veld cheapestImportForExport; nagerekend op 16-12-2026:
+   * € 0,1093 voor 2,67 kWh naast Balans' 0,11, opgebouwd uit negentien kwartieren met enkele Wh sluipverbruik tegen
+   * lage onbalansprijzen en één ingepland kwartier). Dat ligt altijd onder de gemiddelde inkoopprijs en telt geen
+   * verlies; de beheerder vond het oneerlijk om alleen de goedkoopste stroom als de verkochte stroom te zien.
+   * De plugin rekent daarom: de gemiddelde inkoopprijs van de 24 uur, gedeeld door het rendement van laden en
+   * ontladen samen (rte uit "Tarieven en verliezen"). Voor elke verkochte kWh is 1 / rendement kWh ingekocht.
+   * inkoopprijs is de gemiddelde inkoopprijs in de getoonde tariefstand. Geeft null zonder export of prijs.
+   * Aanname: de verkochte stroom kwam uit de accu. Stroom die de zon rechtstreeks teruglevert is niet ingekocht;
+   * op een dag met veel zon zegt de tegel daar dus niets over. */
+  function beDagTegelsVerkocht(inkoopprijs, exportKwh, rte) {
+    if (typeof inkoopprijs !== 'number' || !Number.isFinite(inkoopprijs) || !(exportKwh > 0) || !(rte > 0)) return null;
+    return { prijs: inkoopprijs / rte, verkochtKwh: exportKwh, ingekochtKwh: exportKwh / rte, inkoopprijs: inkoopprijs, perKwh: 1 / rte };
+  }
   var beDagTegels = { uit: null, op: 0, poging: 0, bezig: false, balans: null, snel: 0, snelKeer: 0, snelBezig: false };
   var BE_DAGTEGEL_OUD = 900000;   // zo oud mag het eind van de bewaarde metingen zijn voor een eerste, snelle uitkomst
   // Voor controle in de console: de kale uitkomst van de laatste berekening en wat Balans meldde.
@@ -5101,7 +5103,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       totSecondenGeleden: beDagTegels.uit ? Math.round((Date.now() - beDagTegels.uit.tot) / 1000) : null, balans: beDagTegels.balans,
       uit: u ? { volledig: u.volledig, gemetenUur: Math.round(u.gemetenMs / 36000) / 100, importKwh: u.importKwh, exportKwh: u.exportKwh,
         importZonderPrijs: u.importZonderPrijs, exportZonderPrijs: u.exportZonderPrijs, gemImport: u.gemImport, gemExport: u.gemExport,
-        laagsteImport: u.laagsteImport, hoogsteExport: u.hoogsteExport, match: u.match, accu: u.accu } : null };
+        laagsteImport: u.laagsteImport, hoogsteExport: u.hoogsteExport, accu: u.accu } : null };
   } };
   // Balans' eigen samenvatting (afgerond), meegelezen door de fetch-wrapper; terugval voor de stand all-in.
   function beDagTegelsBalans(j) {
@@ -5138,7 +5140,9 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     var stand = aan ? 'All-in: incl. btw, opslag van Balans en energiebelasting.' : 'Kaal: zonder btw, opslag en energiebelasting.';
     var herkomst = 'Berekend door de plugin uit de kwartierprijzen en de gemeten netstroom van de afgelopen 24 uur. ';
     // Een tegel van Balans: eigen waarde ernaast, die van Balans verborgen. kaal = eigen uitkomst of null.
-    function tegel(sleutel, kaal, isExport, kwh, uitleg) {
+    // getoond: kaal staat al in de getoonde tariefstand (dan niet nog eens omrekenen). wacht: zolang de plugin zelf
+    // nog niets heeft, komt er een wachtteken met deze toelichting in plaats van het cijfer van Balans.
+    function tegel(sleutel, kaal, isExport, kwh, uitleg, getoond, wacht) {
       var eigenBalans = sectie.querySelector('[data-day-price="' + sleutel + '"]');
       if (!eigenBalans || !eigenBalans.parentElement) return;
       // Bij de eerste drie tegels is de waarde van Balans een span binnen de dd, bij hoogste en laagste de dd zelf.
@@ -5148,9 +5152,12 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       var afgerond = balans && typeof balans[sleutel] === 'number' && Number.isFinite(balans[sleutel]) ? balans[sleutel] : null;
       var tekst = null, titel = '', volumeTekst = null;
       if (kaal !== null) {
-        tekst = prijs(kaal, isExport);
+        tekst = getoond ? actueelEuro(kaal) + '/kWh' : prijs(kaal, isExport);
         titel = herkomst + uitleg + ' ' + stand + (afgerond !== null ? ' Balans meldt ' + '\u20ac ' + beDagTegelsGetal(afgerond, 2) + ' (kaal, afgerond op centen).' : '');
         if (kwh !== null) volumeTekst = '(' + beDagTegelsGetal(kwh, 2) + ' kWh)';
+      } else if (wacht) {
+        tekst = '…';
+        titel = wacht;
       } else if (aan && afgerond !== null) {
         tekst = '≈ ' + prijs(afgerond, isExport);
         titel = 'Omgerekend uit de prijs van Balans, die op hele centen is afgerond (' + '\u20ac ' + beDagTegelsGetal(afgerond, 2) + ' kaal). De plugin heeft zelf nog geen volledige 24 uur aan metingen en prijzen. ' + stand;
@@ -5196,16 +5203,25 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       zet(blok.querySelector('[data-be-dp]'), inhoud.waarde, inhoud.titel);
       zet(blok.querySelector('[data-be-dp-vol]'), inhoud.klein || '', '');
     }
-    var eigenMatch = u && u.match && (!balans || !balans.matchedDirection || balans.matchedDirection === u.match.richting) ? u.match : null;
-    var matchExport = eigenMatch ? eigenMatch.richting === 'export' : !!(balans && balans.matchedDirection === 'export');
+    var rte = beOvVerliesModel(beOvSettings.compare).rte;
+    // Balans noemt de derde tegel "Verkoopprijs ingekochte stroom" als er meer verkocht dan ingekocht is; dan is het
+    // een andere vraag en blijft Balans' cijfer staan.
+    var etiket = document.getElementById('matched-price-label');
+    var matchExport = !!(balans && balans.matchedDirection === 'export') || !!(etiket && /^Verkoopprijs/.test(etiket.textContent || ''));
+    var verkocht = u && !matchExport && u.gemImport !== null ? beDagTegelsVerkocht(aan ? actueelAllin(u.gemImport, false) : u.gemImport, u.exportKwh, rte) : null;
     tegel('averageImport', u ? u.gemImport : null, false, u ? u.importKwh : null, 'Gewogen naar kWh.');
     tegel('averageExport', u ? u.gemExport : null, true, u ? u.exportKwh : null, 'Gewogen naar kWh.');
-    tegel('matchedPrice', eigenMatch ? eigenMatch.prijs : null, matchExport, eigenMatch ? eigenMatch.kwh : null,
-      matchExport ? 'De duurst verkochte kWh van de 24 uur, ter grootte van de inkoop: de gunstigste toerekening, niet wat die stroom werkelijk opbracht.'
-        : 'De goedkoopst ingekochte kWh van de 24 uur, ter grootte van de export: de gunstigste toerekening, niet wat de verkochte stroom werkelijk kostte.');
+    tegel('matchedPrice', verkocht ? verkocht.prijs : null, matchExport, verkocht ? verkocht.verkochtKwh : null, !verkocht ? '' :
+      'Voor de ' + beDagTegelsGetal(verkocht.verkochtKwh, 2) + ' kWh die je verkocht is meer ingekocht dan er weer uit kwam: bij ' + beDagTegelsGetal(rte * 100, rte * 100 % 1 ? 1 : 0) +
+      '% rendement ' + beDagTegelsGetal(verkocht.perKwh, 2) + ' kWh per verkochte kWh, samen ' + beDagTegelsGetal(verkocht.ingekochtKwh, 2) + ' kWh. Tegen de gemiddelde inkoopprijs van ' +
+      actueelEuro(verkocht.inkoopprijs) + ' is dat ' + actueelEuro(verkocht.prijs) + ' per verkochte kWh. Balans telt hier alleen de goedkoopste ingekochte kWh en geen verlies. ' +
+      'Het rendement stel je in bij Financieel, "Tarieven en verliezen".', true,
+      // Balans' eigen cijfer voor deze tegel (alleen de goedkoopste kWh) wordt niet getoond, ook niet als terugval.
+      matchExport ? '' : 'De plugin rekent dit uit zodra hij 24 uur aan metingen en prijzen heeft: de gemiddelde inkoopprijs gedeeld door het rendement. ' +
+        'Het cijfer van Balans telt hier alleen de goedkoopste ingekochte kWh en geen verlies.');
     tegel('highestExport', u ? u.hoogsteExport : null, true, null, 'Kwartieren met minstens ' + beDagTegelsGetal(BE_DAGTEGEL_DREMPEL, 2) + ' kWh export.');
     tegel('lowestImport', u ? u.laagsteImport : null, false, null, 'Kwartieren met minstens ' + beDagTegelsGetal(BE_DAGTEGEL_DREMPEL, 2) + ' kWh afname.');
-    var rte = beOvVerliesModel(beOvSettings.compare).rte, v = u ? beDagTegelsVerlies(u.accu, rte, aan) : null;
+    var v = u ? beDagTegelsVerlies(u.accu, rte, aan) : null;
     if (v) {
       var eur = function (n, d) { return '€ ' + beDagTegelsGetal(n, d); };
       var titel = 'Verlies: ' + beDagTegelsGetal(v.pct, 1) + '% van ' + beDagTegelsGetal(v.laadKwh, 1) + ' kWh geladen = ' + beDagTegelsGetal(v.kwh, 1) + ' kWh, × ' +

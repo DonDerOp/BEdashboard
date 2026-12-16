@@ -10,7 +10,7 @@ function tussen(eerste, laatste) {
 const c = { Map, Math, Number, Array, Object, BTW: 1.21, EB: 0.11085, OPSLAG: 0.02, ACTUEEL_SALDEERT: true };
 vm.createContext(c);
 vm.runInContext(tussen('  function actueelAllin(', '  var ACTUEEL_BRIDGE_CODE ='), c);
-vm.runInContext(tussen('  var BE_DAGTEGEL_DREMPEL = ', '  var beDagTegels = {') + '\nthis.reken = beDagTegelsReken; this.verlies = beDagTegelsVerlies; this.bedrag = beDagTegelsBedrag;', c);
+vm.runInContext(tussen('  var BE_DAGTEGEL_DREMPEL = ', '  var beDagTegels = {') + '\nthis.reken = beDagTegelsReken; this.verlies = beDagTegelsVerlies; this.bedrag = beDagTegelsBedrag; this.verkocht = beDagTegelsVerkocht;', c);
 const KW = 900000, MIN = 60000, T0 = Date.parse('2026-12-15T23:00:00Z'), T1 = T0 + 24 * 3600000;
 const bijna = (a, b, m) => assert(Math.abs(a - b) < 1e-9, (m || '') + ' ' + a + ' ≠ ' + b);
 const allinAf = p => p * 1.21 + 0.02 + 0.11085, allinTerug = p => p * 1.21 - 0.02 + 0.11085;
@@ -48,7 +48,7 @@ bijna(u.gemImport, (4 * 0.1 + 1 * 0.3) / 5, 'gewogen gemiddelde');
 assert.equal(u.laagsteImport, 0.1);
 assert.equal(u.exportKwh, 0); assert.equal(u.gemExport, null); assert.equal(u.hoogsteExport, null);
 assert.equal('medImport' in u || 'medExport' in u, false, 'de mediaan is weggehaald');
-assert.equal(u.match, null, 'zonder export valt er niets te koppelen');
+assert.equal('match' in u, false, 'de koppeling aan de goedkoopste afname is weggehaald');
 assert.equal(u.volledig, true);
 bijna(u.gemetenMs, 24 * 3600000);
 // Zonder weging zou het gemiddelde 0,20 zijn (twee kwartieren); met gelijke kWh is het dat ook.
@@ -64,17 +64,26 @@ bijna(u.exportKwh, 6 * 0.25 + 6 / 60 / 4 - 6 / 60 / 2 + 0.1 * 0.25, 'terugleveri
 assert.equal(u.laagsteImport, 0.12, '0,025 kWh tegen 0,01 telt niet als laagste prijs');
 assert.equal(u.hoogsteExport, 0.31, '0,025 kWh tegen 0,90 telt niet als hoogste prijs');
 
-// 3. "Inkoopprijs verkochte stroom": de goedkoopste afname ter grootte van de export.
+// 3. "Inkoopprijs verkochte stroom": de gemiddelde inkoopprijs gedeeld door het rendement. Voor elke verkochte kWh
+// is 1 / rendement kWh ingekocht.
 u = reken({ 4: { po: 4000 }, 5: { po: 4000 }, 8: { po: 2000 }, 9: { po: 2000 }, 30: { po: -3000 }, 31: { po: -3000 } },
   prijzen({ 3: { ki: 0.3 }, 4: { ki: 0.3 }, 5: { ki: 0.3 }, 7: { ki: 0.1 }, 8: { ki: 0.1 }, 9: { ki: 0.1 }, 29: { ke: 0.4 }, 30: { ke: 0.4 }, 31: { ke: 0.4 } }));
-bijna(u.exportKwh, 1.5); bijna(u.importKwh, 3);
-assert.equal(u.match.richting, 'import'); bijna(u.match.kwh, 1.5);
-bijna(u.match.prijs, (1 * 0.1 + 0.5 * 0.3) / 1.5, 'eerst de 1 kWh van 0,10, dan 0,5 kWh van 0,30');
-// Meer export dan afname: andersom, de duurst verkochte kWh ter grootte van de afname.
-u = reken({ 4: { po: 2000 }, 5: { po: 2000 }, 30: { po: -4000 }, 31: { po: -4000 }, 40: { po: -4000 }, 41: { po: -4000 } },
-  prijzen({ 29: { ke: 0.2 }, 30: { ke: 0.2 }, 31: { ke: 0.2 }, 39: { ke: 0.5 }, 40: { ke: 0.5 }, 41: { ke: 0.5 } }));
-assert.equal(u.match.richting, 'export'); bijna(u.match.kwh, 1);
-bijna(u.match.prijs, 0.5, 'de 1 kWh afname past helemaal in de 2 kWh van 0,50');
+bijna(u.exportKwh, 1.5); bijna(u.importKwh, 3); bijna(u.gemImport, (2 * 0.3 + 1 * 0.1) / 3);
+let vk = c.verkocht(u.gemImport, u.exportKwh, 0.85);
+bijna(vk.prijs, u.gemImport / 0.85, 'gemiddelde inkoopprijs, niet de laagste (0,10)');
+assert(vk.prijs > u.gemImport, 'met verlies kost een verkochte kWh meer dan een ingekochte');
+bijna(vk.ingekochtKwh, 1.5 / 0.85); bijna(vk.verkochtKwh, 1.5); bijna(vk.perKwh, 1 / 0.85); bijna(vk.inkoopprijs, u.gemImport);
+bijna(vk.ingekochtKwh * vk.inkoopprijs, vk.verkochtKwh * vk.prijs, 'wat ingekocht is kost evenveel als de verkochte kWh × hun prijs');
+// All-in: de gemiddelde inkoopprijs eerst omgerekend, daarna het verlies.
+vk = c.verkocht(allinAf(u.gemImport), u.exportKwh, 0.85);
+bijna(vk.prijs, allinAf(u.gemImport) / 0.85);
+// Zonder verlies is het gewoon de gemiddelde inkoopprijs; een lager rendement maakt het duurder.
+bijna(c.verkocht(0.2, 1, 1).prijs, 0.2); bijna(c.verkocht(0.2, 1, 0.5).prijs, 0.4); bijna(c.verkocht(0.2, 1, 0.5).ingekochtKwh, 2);
+// Een negatieve gemiddelde inkoopprijs blijft negatief.
+bijna(c.verkocht(-0.01, 2, 0.8).prijs, -0.0125);
+// Niets verkocht, geen prijs of geen rendement: geen cijfer.
+assert.equal(c.verkocht(0.2, 0, 0.85), null); assert.equal(c.verkocht(null, 1, 0.85), null); assert.equal(c.verkocht(NaN, 1, 0.85), null);
+assert.equal(c.verkocht(0.2, 1, 0), null); assert.equal(c.verkocht(0.2, undefined, 0.85), null);
 
 // 4. Volledig alleen met genoeg metingen en prijzen.
 u = reken({ 10: { po: 4000 } }, prijzen(), { zonder: [[T0 + 2 * 3600000, T0 + 5 * 3600000]] });
@@ -93,7 +102,7 @@ u = reken({ 10: { po: -4000 } }, s => ({ ke: 0.25, ki: null }));
 bijna(u.gemExport, 0.25); assert.equal(u.gemImport, null);
 // Niets gemeten: niets, en niet volledig.
 u = c.reken([], [], prijzen(), T0, T1);
-assert.equal(u.volledig, false); assert.equal(u.importKwh, 0); assert.equal(u.match, null);
+assert.equal(u.volledig, false); assert.equal(u.importKwh, 0); assert.equal(u.gemImport, null);
 // Metingen buiten het venster tellen niet; een meting vlak ervoor geeft het begin.
 const ruim = dag({}, { tot: T1 + 3600000 }).map(r => Object.assign(r, { po: 2000 }));
 u = c.reken(punten(ruim), ruim, prijzen(), T0 + 3600000, T1);
