@@ -97,7 +97,8 @@
   21-10-2025 t/m 21-10-2026): vermindering, netbeheer and leveringskosten match
   to the cent. That invoice showed extra "Netcorrectie" lines (July–October 2026)
   whose relation to dashboard results is not yet verified; do not claim otherwise.
-- 2027 EB/vermindering are Belastingplan 2027 values, pending parliament.
+- 2027 EB/vermindering are Belastingplan 2027 values after the rectification of 16-09-2026; the Senate adopted the plan
+  on 15-12-2026. The amounts have not been checked against a tariff table published after that.
   Enexis 2027 netbeheer was not yet set; an empty year falls back to the general amount.
 
 ## Version 6.7.1 — TenneT details in €/kWh
@@ -768,3 +769,721 @@ is this fix plus the tiles below, and that the work planned as 7.8 moves to 7.9.
   approach applies: read the page's own answers along.
 - A dashboard tab that still runs an older version keeps using up the limit for the other tabs until it is reloaded.
 - Two visible Actueel tabs make Balans' own page hit the limit by itself; the plugin cannot change that.
+
+## Version 7.9 — 2027 year rules, battery tax correction, break-even spread, best plan in hindsight
+
+Planned and built as 7.8; on 16-12-2026 the maintainer moved it to 7.9, because 7.8 became the fix for the rate limit
+above. Comments with the label "7.8:" on this work were relabeled to "7.9:" when it was put on top of the released 7.8
+(22-12-2026); in the text below a few mentions of "7.8" still mean this work. The 7.8 tiles of "Prijzen afgelopen 24 uur" (`beDagTegels*`) call `actueelAllin` without a time, which
+in this tree means the rules of the current year: a window across 1 January needs a conversion per quarter. Until
+then `tests/dag-tegels.cjs` fails here, because its context lacks `beAllin` and `beJaarRegels`.
+
+Requested by the maintainer on 10 and 11-12-2026. Decisions taken those days:
+
+- Netting ends on 1-1-2027 (Kamerbrief Financiën 7-12-2026, kenmerk 2026-0000498712). From that date export earns no
+  energy tax and no VAT: Balans confirmed to the maintainer (10-12-2026) that export carries no VAT. Export all-in is then
+  market − `OPSLAG` / `BTW`.
+- Balans also confirmed that it applies the energy-tax correction for home batteries; the setting `compare.ebCorrectie`
+  defaults to on. The method is the one TNO reviewed for Zonneplan (TNO memo "Correctie dubbele energiebelasting
+  thuisbatterijen", 7-12-2026, p. 3): per quarter `min(import, charge)` and `min(export, discharge)`; per period (a
+  calendar month, the memo's proposal) volume = min(factor × Σ discharge-to-grid, Σ charge-from-grid). The factor is set
+  yearly by the government; `compare.corrFactor` defaults to 1.10, the memo's example. Whether Balans uses exactly this
+  method and period is not known. Solar exported while the battery does not discharge never counts; the TNO workshop
+  report (TNO-2026-19025, slide 6) notes that hybrid inverters cannot separate battery discharge from solar export with
+  the proposed meters.
+- Every quarter uses the rules of its own Dutch calendar year (`beJaarOp`: on 1 January the Netherlands is always UTC+1,
+  so the UTC year of t + 1 h is the Dutch year). `beJaarRegels(jaar)` gives `ebBtw` (energy tax incl. VAT rounded to five
+  decimals as Balans invoices: 2026 € 0.11085, 2027 € 0.10650), `oud`, `saldeert`, `correctie` and `factor`;
+  `beAllin`/`beKaalUit` convert. `ACTUEEL_SALDEERT` is gone; `saldeert` is simply true up to and including 2026, as
+  Actueel calculated until 7.7 (the saldering setting of Financieel only affects the settlement there; a first 7.8
+  build let it change Actueel, which the review of 11-12-2026 flagged as an unrequested change). The page scripts (bridge `allin`, BID `displayPrice`, EPEX
+  line) get `jaren` in `be-actueel-allin-data` and pick the year of the quarter; `eb`/`saldeert` remain for the current
+  year. `src/bid.js` and `src/epex.js` mirror the change; the extension's `epex.js`/`epex-bridge.js` were edited by hand
+  because `sync-extension` cannot map those hunks.
+- The spread line is now "spread voor quitte" (break-even): profit only above it. It is always computed all-in and then
+  converted to the prices shown (maintainer's option A, 10-12-2026), so bare and all-in give the same verdict:
+  Q = (P − k × EB) / rte with k = min(factor × rte, 1) from 2027 with the correction, else 0. Bare: Q back through the
+  export formula of the year. Resultaten ('balans', Balans' prices without EB): P + EB, then back. Example, bare import
+  € 0.152 and rte 85%: 2026 € 0.079, 2027 with correction € 0.113, without € 0.230.
+- The popup shows "Correctie thuisbatterij" from 2027 (all-in only), computed over today from the raw samples
+  (`beOvVandaag` now returns `corr = {laad, ont}` from `po`/`bo` per quarter), and adds it to the bar's amount.
+  `beOvDagstand` subtracts it as well. Today as the period is an approximation of the monthly method.
+- Financieel: `beOvCalculate(rows, settings, kwartier)` calls `beOvCorrectie`, which sets `r.corrKwh` per day for days
+  from 2027: per calendar month, distributed over the days in proportion to their charge-from-grid. With the quarter
+  cache it uses quarter data (`corrBron: 'kwartier'`), otherwise day totals (`'dag'`, which overestimates; the
+  calculation note says how many days). `taxable` drops and `ebCreditEx` carries the refund; the 10,000 kWh check uses
+  taxable import. Forecast rows get no correction.
+- Quarter cache (`be_zonder_accu_v4`, key unchanged): days fetched from 7.8 also hold `gi`, `ge`, `bc`, `bd` (grid import,
+  export, battery charge, discharge per quarter, whole Wh). `beOvKwartierVol` checks them. Financieel only needs them for days from
+  1-1-2027 (`beOvKwartierKlaar`), so days of 2026 fetched by an earlier version are not offered again. About 2 kB per
+  day.
+- Best plan in hindsight (beta; maintainer's requests of 11-12-2026), one chosen day, on its own page "Beste plan
+  achteraf". `beOptimaal` runs a dynamic programme over battery content per quarter (at most 400 levels) with the same
+  house (`beOvKwartierNet`, idle loss added in every quarter), curtailment of PV when the export price is negative, the AC
+  power limit (`compare.accuKw`, then Balans' `battery_power_kw`, else the highest of that day) and the loss model (content
+  in charge-side units as `voorraad`: charge A → e·A, discharge B costs B / (e·ρ)). Capacity: `compare.accuKwh`, else the
+  Coulomb setting `be-own-soc-settings:<id>`, else Balans' own figure (`beOptBalansAccu`). Start at midnight: a measured
+  value if given, else the middle of the range the actual day's trajectory allows; the plan must end where the actual day
+  ended. From 2027 the correction is non-linear, so six searches run (none, and five weightings of a bonus on
+  discharge-to-grid against one on charge-from-grid) and the plan with the lowest exact cost wins. That is an
+  approximation: with only the two extremes a trial left up to 8% of the maximum on the table, so the page does not call
+  the 2027 maximum an upper bound. `beOptimaalBlokken` groups the plan into actions (a
+  block of at most half an hour between two equal blocks is absorbed); `tests/beste-plan.cjs` covers it.
+- Markets, observed live on one installation on 11-12-2026 (days 7 and 8-12-2026; treat as that): `results-v2-api` with
+  `interval=day` gives per quarter `market_breakdown` with `purchases` and `sales`, each `{market, label, volume_kwh,
+  price_eur_per_kwh, amount_eur}`, plus `delivery` (`price_eur_per_kwh` 0.019965) and `include_vat`. Markets seen:
+  purchases `day_ahead`, `imbalance` ("Onbalans (tekort)") and `afrr`; sales `imbalance` ("Onbalans (overschot)") and
+  `afrr`; no day-ahead sales. `import_cost_eur` = Σ amounts + delivery, `export_revenue_eur` = Σ amounts − delivery; the
+  purchase volumes add up to `grid_import_kwh`. The day-ahead price equalled the EPEX quarter price × 1.21 to five
+  decimals, and the imbalance price equalled the own imbalance cache (`be_onbalans_tenergy_v1`, `ki`). The quarter also
+  has `planned_import_kwh`, `afrr_import_kwh` and `afrr_export_kwh`. On 8-12-2026: 52.9 kWh day-ahead in 17 quarters,
+  15.5 kWh aFRR, 1.9 kWh imbalance.
+- What the plan may do (maintainer's decision, 13-12-2026; it replaces the first 7.8 rule "import at the lower of
+  day-ahead and imbalance, export on imbalance"): the house takes from the grid only at the imbalance price (buying
+  the house's own use on day-ahead is not realistic now); the battery charges from the grid on imbalance or day-ahead
+  and discharges to the grid on imbalance or day-ahead, whichever is better; and the house can live from the battery.
+  Power per market (`reken` in `beOptimaal`): on imbalance the house's use comes on top of the charging power (the grid
+  may deliver more than the battery's power); on day-ahead house and battery together stay within the power, and only
+  what goes into the battery is bought on day-ahead. When discharging, the house's use is subtracted: only what
+  reaches the grid is sold. Balans does not sell on day-ahead (no day-ahead sales seen in its settlement); the plan
+  does on purpose, to show what it would yield (maintainer, 13-12-2026). `zonderDa` gives the same result without
+  that, and the page states the difference.
+  aFRR is not a choice in the plan (TenneT activates it), so the actual
+  day can beat the plan. Imbalance prices per quarter (`beOptPrijzen`): Balans' own price of that quarter first, else the
+  imbalance cache, else unknown: then only day-ahead remains for import and the day-ahead price stands in for export
+  (`prijsMis` counts those quarters; the page then shows no score at all, see below). The cache only holds quarters
+  fetched while the browser was open, at most 60 days, and only closed prices (`klaar`) count: a provisional estimate
+  from the middle of a quarter does not make a day complete. Prices above € 15 per kWh count as unknown. The plan may buy on
+  day-ahead in one quarter and sell on imbalance in the next; that follows from the prices and is intended.
+- The actual day is costed at what Balans settled per market (`beOptMarkt`: volume × price, with the same surcharge, tax
+  and year rules as the plan); volume without a market counts at the plan's price and is reported. Score:
+  `stil` = cost with a battery that does nothing (house plus idle at the best price per quarter); `max` = `stil` − the
+  best plan that ends where the day started (the DP gives every end level in one pass); `gemist` = actual − plan (same
+  end level); `opbrengst` = `max` − `gemist`; `score` = `opbrengst` / `max`, absent when less than € 0.25 was to be had.
+  Using the round-trip plan for `max` keeps energy that is still in the battery at midnight out of the percentage.
+  `gemist` splits into `gemistMarkt` (the same flows at the best market per quarter) and `gemistMoment` (the rest). The
+  page lists per market segment what the same energy would have cost on the other market, in total and only for the
+  quarters where that market was better. The comparison with a house without battery was removed from this page at
+  the maintainer's request; `stil` is only the zero point of the score.
+- Page "Beste plan achteraf": menu item directly below Financieel (`data-be-plan-link`; the Fact(uur)checker goes after
+  it), hash `#beste-plan`, its own layer and shadow root like the Fact(uur)checker. It offers the last 31 days and fetches
+  the chosen day itself: one `results-v2-api` request per day, only for the day in view, at least 1.25 s apart, honouring
+  `be_api_retry_until`; a day Balans has not processed says so. The request uses `include_vat=0` and
+  `include_delivery_cost=0`, like Financieel: the market prices are then bare (checked live 11-12-2026: 0.2301 against
+  0.278421 with VAT), also if Balans reports 2027 sales without VAT. Quarter data and settlement are kept in
+  `be_plan_dagen_v1:<id>` for the 31 newest dates. A day fetched within a few days of itself whose settlement was
+  missing or incomplete is fetched once more per page load, an hour later at the earliest. Quarter data that Financieel already holds with the
+  exact PV total take precedence. `beOptDag` computes one day (method from the settings; without consumption values
+  `net`). `beOptGrafiekHtml` draws three SVG charts on one time axis: state of charge (plan solid, actual dashed); the
+  all-in prices (day-ahead import, imbalance import and export) under a strip with the market of plan and actual per
+  quarter; and the battery's actions as a strip with charge/discharge per quarter (plan as bars, actual as a line).
+  Markets and actions are in separate charts: five hues together failed the colour check (violet against blue, magenta
+  against aqua), and yellow failed against orange. Imbalance spikes far outside the day-ahead range are clipped and
+  reported. Pointing at a chart shows that quarter in words (`beOptKwartierTekst`).
+- Charts reworked (maintainer, 13-12-2026: the strips and the line over the bars did not show at a glance what
+  happened): the first chart shows, per quarter, what the battery did in two lanes on the same scale, the best plan
+  above and the actual day below; up is charging, down is discharging, the colour says charge, discharge to the grid
+  or live from the battery, and hatching marks day-ahead. Then the prices, then the state of charge. A table
+  `beOptVergelijkHtml` puts plan and actual side by side in numbers: charged from the grid (of which on day-ahead),
+  discharged to the grid, house from the battery, cost of the day.
+- Balans' own battery figures: `forecast_api` returns `battery_capacity_kwh` and `battery_power_kw`; the capacity
+  equalled "Opslag" under Account → Omvormer en opslag (48.2 kWh on one installation, 11-12-2026). `beOptBalansAccu`
+  stores them per installation in `be_accu_balans_v1:<id>` for a week and fetches them at most once per page load.
+- Settings added to `compare`: `ebCorrectie`, `corrFactor`, `accuKwh`, `accuKw`, `accuMin` (default 5%), in two new
+  fieldsets of "Tarieven en verliezen".
+- This resolves the 7.6 limitation that the bar's own amount used the 2026 constants after 1-1-2027.
+- Popup of "Resultaat vandaag", layout (reported with a screenshot on 11-12-2026, 7.7): the three-column grid let one long
+  middle cell (the spread with its unit) squeeze the description to one word per line and overlap it. From 7.8 the popup
+  is 430 px wide, the description keeps at least 8.5 em, the middle cell may wrap, an empty middle cell lets the
+  description span two columns and an empty amount lets the middle cell span to the right (CSS `:has`, inside
+  `@supports`; `regel()` must keep emitting truly empty cells). Up to 700 px wide the middle cell goes below the
+  description (two columns, `grid-auto-flow: dense`; an empty amount cell stays in the grid there, otherwise a later
+  amount fills the gap). Checked live at 430 and 300 px in Chrome, not on a phone.
+- "Voorschotten en contract" would not save (reported for 7.7 on 11-12-2026: the advance kept returning to 42.98). The
+  two day amounts with five-decimal defaults (`cfg-supplier`, `cfg-network`) had `step="0.0001"` in 6.7 to 6.8.x and
+  refused their own default; 7.0 changed them to `step="any"`, and the shipped 7.7 userscript and extensions have that.
+  The old copies `src/dashboard.js` and `src/financial-beta.js` still had the four-decimal step, which misled an
+  earlier analysis. What still could block the whole form in 7.7: the amount inputs of "Wijzigingen maandbedrag" and of
+  the actual payments had step 0.01, the latter inside a collapsed `<details>`, where the browser cannot show its
+  message and saves nothing. The reporter (on 7.7) got it to save by shortening the year rates to four decimals, so
+  their browser rejected five-decimal values in this form; why it did so for inputs marked `step="any"` was not found. From 7.8 the form has `novalidate`,
+  every amount has `step="any"`, the handler rejects an empty number field instead of reading it as zero, and a
+  failure shows "Niet opgeslagen: …" in red next to the button. `tests/instellingen-formulier.cjs` covers it.
+- Why the plan page sometimes lacks an imbalance price (asked by the maintainer, 11-12-2026): Balans' settlement only
+  names an imbalance price in quarters where something was settled on imbalance (on days before the cache existed
+  about 90 of 96 quarters, import side only, because a few Wh of imbalance import occur in most quarters), and the own
+  cache only holds quarters seen while the dashboard was open. A quarter settled entirely on day-ahead or aFRR with the
+  dashboard closed has neither; exactly those quarters are then left out of the market comparison, and the page says
+  why. The public Tenergy source only serves the current day.
+- Missing imbalance prices make the maximum uncomputable (maintainer's decision, 11-12-2026: anything else gives a
+  distorted picture). `beOptimaal` returns `volledig` (every quarter has both imbalance prices); when it is false the
+  page shows a warning block and no score, no plan, no charts and no assumptions, only the market table (which names
+  what it leaves out) and the actual cost. `beOptTennetTekst` says what can be done.
+- TenneT fill for the plan page (maintainer's request, 11-12-2026; built without a key at hand, so the request itself
+  has not been seen succeeding live): the page writes `be_onbalans_plan_vraag_v1` = `{start, end, dag, op}` (the range
+  of all 31 days it offers, `BE_PLAN_TERUG`, and the day in view) whenever the day in view is incomplete, at most once a
+  minute or at once for another day, and fires `be-onbalans-plan-vraag`. `afrr-market.js` (`planWens`, start of
+  `refreshSettlement`) honours a request that is at most ten minutes old: one settlement request for a chunk around
+  the day in view, through the shared planner and daily budget, results written straight into the imbalance cache
+  (`schrijfOfficieel`; the planner only keeps two days). TenneT's specification (Aether - Settlement Prices 1.5.1,
+  developer.tennet.eu/specs, parameter `date_to`, read 11-12-2026) says "maximum range is 1 month"; a range of 31 days
+  and four hours got HTTP 422 that day. The spec also gives the production limits the planner already uses (1 per
+  second, 5 per minute, 25 per day). A chunk is 27 days (`PLAN_DAGEN`): with four hours of margins that stays below the
+  shortest month. Should TenneT lower the limit, the chunk halves after every 422 down to one day, and the size that
+  works is kept in the status (`dagen`). A day that was fetched is not fetched again (maintainer, 11-12-2026: official
+  prices do not change): `gedaan` keeps the fetched chunks as long as the cache keeps their prices. Only a fetch made
+  within two days after the day (TenneT usually publishes a day's prices the day after) may be repeated after six
+  hours. After another error the same day waits fifteen minutes. It reports through
+  `be_onbalans_plan_status_v1` = `{sleutel, bezig, wacht, dagen, gedaan, poging: {start, end, op, n, fout, kleiner}}` and
+  `be-onbalans-plan-status`. `sleutel` is a boolean; the key itself never leaves the private storage. The key needs
+  access to TenneT's Settlement Prices; the key instructions say so. `tests/plan-verrekenprijzen.cjs` covers the
+  request logic with a stubbed planner. Seen live on 11-12-2026 with the maintainer's own key: the status reported the
+  key and the planner's waiting time, and the regular fill had written official prices, so the key had access. The
+  planner made the page wait fifteen minutes after that regular request (its pacing for settlement prices); a plan
+  request now reserves with `haast`, which shortens only that own pacing to one minute after a successful request or
+  after a refused range (422). Back-off after any other failure, the daily limit of 25 and the per-minute limit are
+  unchanged. The plan request itself had not yet succeeded live when this was written.
+- Review by an agent without context (11-12-2026), fixed afterwards: the points above marked as such, and further: a
+  chunk that reached "now" counts as covering the day in view (`open`), otherwise yesterday was requested every quarter
+  after midnight; the page renews its request every minute while an incomplete day is in view (it used to lapse
+  without outside events); in the night of the switch to winter time a response without time zone maps 02:00 to 03:00
+  twice, and `parseSettlement` now leaves only those quarters unknown instead of rejecting the whole response (any
+  other contradiction still throws); error texts are escaped before they go into the page; the year rates in the
+  settings form keep their own checks; the forecast price labels (`financialForecastPrice`) show export from 2027
+  without VAT. Not changed: the plugin's own Resultaten layer (switched off since v6) still has 2026 constants, the
+  2027 loss amount in the popup is not exactly kWh × price, and the page module itself has no automated test.
+- Menu highlight (reported 11-12-2026): with "Beste plan achteraf" or the Fact(uur)checker open, the menu item of the
+  page underneath stayed highlighted. Both now remove `active` from the other menu links on opening and restore it on
+  closing, as Financieel already did.
+- The plan page states that the calculation may still change while it is in beta (maintainer's request, 11-12-2026).
+
+
+### Loading speed on Actueel (maintainer's request, 21-12-2026)
+
+Reported by the maintainer: since 7.8 the tiles took long to appear after opening the dashboard. Measured live on
+21-12-2026 with the installed 7.8 (one installation, one tab):
+
+- Balans' limit on `current-history` was gone that day: fourteen requests within a minute, with and without `sync`,
+  all got 200 (a 25-hour request without `sync` took 0.2 s). Balans' own Actueel page made five requests in its first
+  17 s, two at a time.
+- Tampermonkey ran the userscript after the page's first history request (sent at 0.24 s), so `BEHistorie` never saw
+  Balans' first full answer. Before 7.9 an own request then waited the whole `EERST_BALANS` (20 s): day totals and the
+  plugin's 24-hour tiles appeared at 20.9 s. With an empty cache (just logged in) it took 63 s, because the counter
+  also counted Balans' own requests and refused the plugin twice ("daghistorie ophalen mislukt: HTTP 429" without a
+  request to Balans).
+- On a reload the IndexedDB save on `pagehide` did not finish; the copy the next page started from was the save two
+  seconds after the first answer, minutes older.
+
+Changes in `BEHistorie` (status version 15):
+
+- The counter budget and the priority for Balans' chart (`EERST_BALANS`) only apply while the limit is known to hold:
+  `be_hist_limiet_v1` records the last 429 on the history, and the limit counts as active for 24 hours after it
+  (`limiet()`). A `Retry-After` always applies. Between own requests, across tabs: 30 s (`EIGEN_TUSSENTIJD`) while
+  the limit holds, otherwise 2 s (`EIGEN_KORT`, since status version 21).
+- Even under the limit there is no wait for Balans' first answer when the page requested the history before the
+  script started (`natiefGemist()`, from the browser's resource timing). It is checked while waiting, because a request
+  is only listed once it has finished.
+- After waiting, an own request first checks the memory again: if an answer of Balans' page now covers the range, no
+  request goes out (in 7.8 it went out anyway and took a slot from Balans' chart).
+- The memory is saved to IndexedDB at most every 30 s (was five minutes), always 2 s after a change.
+- `status()` also reports `limiet` and `natiefGemist`.
+
+On Actueel the day totals in the legend are now shown at once from what `BEHistorie` holds (`BEHistorie.dekking`, from
+midnight to where the stored measurements end, with ~ when that is more than five minutes ago) until the fresh answer
+replaces them, as "Resultaat vandaag" already did from the day archive.
+
+Seen live with the test build on 21-12-2026 (reload, cache from the previous page): "Resultaat vandaag" at 1.2 s,
+day totals and all 24-hour tiles at 2.6 s, without an own request (7.8: 20.9 s). The limit path (a 429 seen) was not
+seen live; `tests/historie-bron.cjs` covers it (cases 7, 19 and 21 to 24).
+
+### Fixed contract at the start of the contract year (maintainer's request, 21-12-2026)
+
+The maintainer wanted the fixed contract without battery to be the one that could have been taken out when the
+contract started, as a fair comparison: from January 2025, 1-year fixed only.
+
+- Source: ACM, Monitor Consumentenmarkt Energie, page "Prijstrends", series "Vast ≤ 1 jaar": the median of the offered
+  rates of new fixed contracts of at most one year, electricity single rate, per kWh incl. energy tax and VAT, on the
+  first day of each month (ACM's explanation of the monitor says it calculates with the offer on the first day of the
+  month). The standing charge is not in it. That the energy tax is in it follows from the values: without it the
+  supply rate would be far above CBS' average. Read on 21-12-2026 into `BE_VAST_ACM`. ACM switches data export off:
+  the tooltips give two decimals (all of 2025); for 2026 the third decimal was read from the chart's pixels and every
+  point checked against its tooltip. July 2025 lies under another line in the chart and cannot be pointed at (June
+  and August are 0.27). An ACM news item of 8-4-2026 gave 0.29 for April 2026; the monitor later shows 0.28 (0.283).
+  Update the table at every release; there is no API (the Tableau view sits behind a bot check for plain HTTP).
+- Not used: CBS StatLine 85592NED (free API, CORS `*`, but fixed and variable, new and existing contracts mixed, so it
+  lags: in April 2026 new 1-year offers rose from 0.239 to 0.283 while the CBS average fell), energievergelijk.nl
+  (fixed and variable mixed), the Consumentenbond (current month only), Vattenfall (no tariff archive).
+- `compare.vastBron`: `'acm'` (default) or `'eigen'` (the rate entered, as before). Settings stored before 7.9 keep
+  `'eigen'` when the rate differs from the default offer, otherwise they get `'acm'`.
+- With `'acm'` every contract year (from `cfg.start`, `beOvContract`) takes the median of the month in which it
+  begins: a 1-year contract is renewed at the then current offer on the anniversary (`beOvVastAcm`). The supply part
+  (median − energy tax of that month's year, incl. VAT) stays fixed for the contract year; the energy tax is that of
+  the calendar year. A month after the table takes the newest month and says so in the explanation; a month before it
+  the oldest.
+- `beOvCmpKaal(settings, dag)` and `beOvCmpTarief(settings, jaar, dag)` take the day; `beOvZonderAccuRijen` uses the
+  start of each contract-year group. The break-even point is computed with `vastPlus` (an offset on the supply rate);
+  with `'acm'` it is shown as the difference from the median (`breakEvenPlus`), since the rate differs per year.
+- The settings dialog has a choice "Welk tarief"; with the ACM median the own-rate fields are disabled and an invalid
+  own rate does not block saving (a valid one is kept).
+- `tests/financial-zonder-accu.cjs` covers the table lookup (first and last day of a contract year, the anniversary,
+  before and after the table), the equality with an own rate inside one contract year, a period across the
+  anniversary, the break-even point, reading old settings, the dialog and the explanation. Not yet seen live.
+
+### Tile "Gemiste handel" and the plan over the last 24 hours (maintainer's request, 21-12-2026)
+
+- Request: a tile next to "Handelswinst" and "Verliezen" with the trade that was missed in the last 24 hours (the
+  maximum return in hindsight), and to pick the hindsight plan up again.
+- Seen live on 21-12-2026: the page "Beste plan achteraf" worked for 8-12-2026 (36% of the maximum), but for the day
+  before (20-12, asked at 13:00) `results-v2-api` answered HTTP 400 with `{"error": {"code": "period_not_available"}}`
+  and the page showed "Ophalen mislukt (HTTP 400)". The page now reads that code as "not processed yet". Balans
+  therefore has no quarter data for the newest day, which is why the tile works from the raw measurements instead.
+- `beOptVenster(metingen, vanaf, tot, o)`: the plan for a window of whole quarters that does not start at midnight.
+  The quarters come from `beOvVandaag` (which now also returns `ruw = {huis, net}` per quarter start, before its early
+  return without a tariff): the house without battery by the method of the settings ('net' without consumption
+  values), PV as AC, and grid import/export and battery charge/discharge in whole Wh. Every quarter must exist and
+  together they must cover 97% of the window, else `reden: 'data'`. Day-ahead prices come from a function per quarter
+  start (price history of both dates, else the EPEX card), imbalance prices from the cache (`klaar` only). The start
+  level is the measured state of charge (`s`, percent) of the sample nearest the start, at most five minutes away;
+  the plan ends where the battery actually ended. One tax year per run: a window across 1 January gives
+  `reden: 'jaarwissel'` (the tile then says so; on 1-1-2027 it shows no figure until midnight has left the window).
+- `beOptVensterMarkt` builds what `beOptMarkt` reads from Balans' settlement, but from Actueel's quarter rows
+  (`actueelPrijsRij`): a planned quarter counts import up to the plan on day-ahead at the dynamic price and the rest
+  at the price above it (aFRR or imbalance), as `actueelProjectieBereken` does; otherwise all import on the row's
+  market at `ki`, all export at `ke` on aFRR or imbalance. So the actual hours are costed at the prices Actueel shows,
+  aFRR included. This is the plugin's reading of the prices, not Balans' settlement; the two were not compared.
+- `beOptAccu` holds the choice of capacity and power that `beOptDag` had inline.
+- The tile (`beDagTegelsGemist`, drawn by `extra('gemist', …)` after "Handelswinst"): the missed amount (never below
+  zero), behind it the share of the maximum that was achieved, and behind the (i) what plan and actual charged from
+  and discharged to the grid, the cost of both, the maximum, what selling on day-ahead adds, the state of charge at
+  the start and now. Always all-in, also with the switch on bare: the plan chooses on what is really paid, and bare
+  prices would give another plan. Without a result the tile shows "—" and the reason. `beDagTegelsPlan` computes
+  once per quarter (and again, at the pace of the tile refresh, while something was missing); the tile refresh now
+  asks the history from the start of the quarter-aligned window, up to a quarter earlier than before.
+- Tests: `tests/venster-plan.cjs` (a window from 13:15, an idle and an active battery, equality with `beOptimaal`
+  called directly, missing measurements, prices and capacity, the year change on both sides, the market rows, the
+  tile texts). `tests/dag-tegels.cjs` runs again in this tree: its context now loads the year rules and fixes the
+  clock in 2026. Still open from the note at the top of this section: the other 24-hour tiles convert a window across
+  1 January with the rules of the current year only.
+- Not built: the last 24 hours as a choice on the page "Beste plan achteraf" (the page's texts and charts assume a
+  calendar day). Not yet seen live.
+
+### Reviews of 21-12-2026 (two agents without context) and what changed afterwards
+
+Review of the day's changes (hub, day totals, fixed contract). Fixed:
+
+- `beOvDialoogTekst` with the ACM median gave one line per calendar year with today's contract year for both; it now
+  gives one piece per contract year and calendar year it touches, from today.
+- Hub: after waiting, the wider freshness margin only applies when a request of Balans recently succeeded
+  (`natiefGoed`), not when one merely started. An empty delta only extends the coverage when the coverage itself was
+  fresh (`VERS_NATIEF`): the script misses the page's first full answer, so stored coverage of hours ago used to
+  count as "up to now" after one empty delta, with a hole in between. This predates 7.9 and was hidden by the own
+  request that used to follow. An answer to a cursor request without `replaceFrom` no longer wipes anything.
+- Day totals from stored measurements carry `bewaard`; when those end more than five minutes ago `actueelDagstand`
+  gives no verdict and the loss line gets ≈.
+- `beOvDagstand` takes the day for the contract year; `beOvVastAcm` takes the last earlier month for a month missing
+  inside the table; the explanation names the year of each contract-year start and says that feed-in compensation
+  and costs are the settings' own, not ACM's; the ACM break-even is only shown when the rate it implies is above
+  € 0.05; the dialog says where the contract start date is set (it defaults to 4-11-2025 when never entered).
+
+Not changed: 30 s between own requests still gives a caller with an earlier start a synthetic 429 when another own
+request went out within about ten seconds; the 12 s abort of the day request does not reach the hub.
+
+Independent check of `beOptimaal` (a second implementation written from the documented model; scripts were in the
+session's scratch folder, not in the repo): optimum, round-trip optimum, `stil`, actual cost and `zonderDa` agreed to
+1e-9 in 4,600 small and 1,500 full-day cases under the 2026 rules; eleven deliberate mutations were all detected.
+Fixed after it:
+
+- `stil` no longer curtails solar. Curtailing is steering: it is in the plan and therefore in the maximum. Before, a
+  battery that did nothing on a day with negative prices got a negative yield.
+- Without a statement per market the actual day was costed with day-ahead sales while the `zonderDa` plan had none
+  (a replayed plan scored 228%); `zonderDa` now costs the actual day without them too.
+- `start.verschoven` and `start.gemetenSoc`: a measured start level that does not fit the day's trajectory is moved,
+  and the tile says so.
+- The tile keeps a complete result of the previous window (at most three quarters old) while the newest quarter has
+  no closed imbalance price yet.
+
+Known and left as they are (model questions for the maintainer):
+
+- Without a power setting or Balans' figure the plan's power is the highest the battery actually used that day, so the
+  maximum depends on what the battery did.
+- Without a measured start level (the page per day) the assumed start, the middle of the feasible range, drives the
+  maximum (a test day gave € 1.47, 2.52 and 3.56 for 5%, 52.5% and 100%).
+- When the actual trajectory does not fit the capacity (`krap`), or the actual end cannot be reached with the power
+  set, plan and actual end at different levels and the score is still shown.
+- Power is rounded down to whole grid steps (97–98% at 48 kWh / 12 kW; much less for a small power on a large
+  battery). The actual day is costed on gross flows within a quarter, the plan on net flows. Charging straight from
+  the panels (DC) is treated as AC in the plan. From 2027 the six searches stay an approximation (at most 2.3% below a
+  lower bound on 38 days). A negative import price does not make the plan switch off solar the house uses.
+
+### Second round of 21-12-2026 (maintainer's answers and requests)
+
+Decisions by the maintainer: the missed-trade amount stays all-in; one tile is fine; build the last 24 hours on the
+plan page; prepare everything for the end of netting on 1 January; the double energy tax does not apply to this home
+battery (read as: the battery tax correction applies, as Balans confirmed on 10-12-2026; `compare.ebCorrectie`
+stays on by default); add a 2-year fixed contract to the comparison.
+
+- Year change in the plan: `beOptimaal` takes `o.jaarOp` (`beJaarOp`) and then gives every quarter the rules of its
+  own year (`jq`); the correction is counted over the quarters of the correction year only (`jc`), in `kosten` and in
+  the bonus of `zoek`. `jaren` and `regelsEind` are returned. `beOptVenster` no longer refuses a window across
+  1 January. A calendar day has one year, so the page per day is unchanged.
+- Year change in the 24-hour tiles: `beDagTegelsReken` takes `regelsVan(quarter start)` and returns `allin` with the
+  averages, extremes and charge costs converted per quarter (across the year change all-in is no longer one affine
+  conversion: the highest bare export price need not be the highest all-in one). `beDagTegelsToon` shows those when
+  the switch is on. This closes the note at the top of this section; `tests/dag-tegels.cjs` covers it.
+- "Inkoopprijs verkochte stroom" all-in from 2027 with the correction on: (average import price − k × the energy tax
+  under the correction) / rte, k = min(factor × rte, 1), as in the break-even spread; the energy tax is averaged over
+  all import of the window, so only the 2027 share counts on 1 January. "Handelswinst" follows from it.
+- Start level per day: the Coulomb module keeps its samples `[t, s, bo]` for 30 days in IndexedDB
+  `be-own-energy-soc-v1` (store `installations`, one record per installation; seen live 21-12-2026: 417,000 samples,
+  18 days, about one per four seconds). The plan page reads the state of charge nearest each midnight (at most five
+  minutes away) once per ten minutes (`haalSoc`) and passes it to `beOptDag` (ninth argument). The open aborts the
+  upgrade transaction, so it never creates the database. Without a sample the start is derived as before. Balans'
+  own figure for this installation: 48.2 kWh and 12 kW (`be_accu_balans_v1`), so the power fallback "highest of the
+  day" does not apply there.
+- Plan page: "Afgelopen 24 uur" is the last choice in the list and the default (`dag === 'nu'`): `haalVenster` asks
+  the history through the hub and takes Actueel's quarter rows when Actueel is the page underneath, otherwise the
+  price list once; `beOptVenster` computes; a new quarter computes again. `beOptVensterTaal` rewrites the fixed
+  phrases about "deze dag" and midnight for a window result and adds a line under the day choice; the time axis ends
+  at the window's end. `tests/venster-plan.cjs` checks that no day wording is left.
+- Fixed contract, 2 years: `vastBron: 'acm2'` with `BE_VAST_ACM2`, the ACM series "Vast ≥ 2 jaar" (the median of all
+  fixed offers of two years or longer; ACM does not split it further), read on 21-12-2026 the same way: 2025 from
+  the tooltips (June 2025 lies under the 0.27 points of two other series and was taken as 0.27), 2026 with the third
+  decimal from the chart, each point checked against its tooltip (June 2026 from the tooltip only). The contract is
+  renewed every two years from the start date (`beOvVastAcm(dag, bron)`). The comparison shows one line with what
+  the other term would have cost (`altVast`).
+- Not modelled, told to the maintainer: the grid connection's own limit. On imbalance the plan lets the grid deliver
+  the house's use on top of the battery's 12 kW.
+- Small spikes in the plan (reported by the maintainer, 21-12-2026: "discharging to day-ahead with very little
+  power"). Looked at live for 16-12-2026: the plan showed quarters such as "0.2 kWh discharged, 0.1 kWh to the grid on
+  day-ahead". Cause: the battery content counts in steps (`d`, 0.11 kWh at 48.2 kWh), so living from the battery took
+  one step more than the house needed and the rest (under 0.1 kWh) was sold; the chart drew the whole discharge as
+  "to the grid". A real inverter follows the house exactly. Now `stroom` marks such a step (`spil`: discharging for
+  the house with less than one step left over, or charging solar surplus with less than one step from the grid) and
+  `zoek` skips it: the plan rounds down and takes the rest from the grid. And a discharge only counts as
+  `net-ontladen` when at least half of it reaches the grid. On 40 synthetic days (48.2 kWh, 12 kW) the spills went
+  from 731 quarters to none, small "to the grid" bars from 644 to 77, and the maximum fell by 0.9%. Left as they
+  are, because they follow from the model: one partial quarter where the battery runs full or empty (for example
+  2.5 kWh sold at 94% because one cheap quarter can buy back no more), and selling on day-ahead in one quarter and
+  buying on imbalance in the next (the maintainer's own rule of 13-12-2026).
+- Third review (an agent without context, on the second round). Fixed: the all-in tiles "Hoogste exportprijs" and
+  "Laagste inkoopprijs" were converted twice (new `tests/dag-tegels-dom.cjs`, a small fake page, fails without the
+  fix: € 0.742 where € 0.539 belongs); the correction is counted per year in which it applies (a window from 2027
+  into 2028 used only 2027); `beOptVensterMarkt` reports a volume without a price as incomplete; the tile only shows
+  a plan of the installation in view that is less than an hour old, its key holds the settings and whether Actueel's
+  price rows were there, and it computes at most once a minute while something is missing; on the plan page the
+  window belongs to an installation and to the settings (it recomputes from the measurements it kept), the previous
+  window stays in view until the new one is there, and off Actueel the price rows get Actueel's filter; the texts
+  name the rules of both years in a window across the year change; a window ending at midnight says 24:00.
+  Left: off Actueel the price rows do not pass through the archive (`beVerwerkBron`) as Actueel's own do.
+- Seen live on 21-12-2026 with the test build (hub status version 16): the all-in tiles for highest export and lowest
+  import showed the same values as under 7.8 that morning (€ 0.357 and € 0.245); "Met of zonder accu" used the ACM
+  median of November 2026 (€ 0.348, supply € 0.2372) for the contract year from 4-11-2026 and named what 2 years
+  fixed would have cost; the plan page opened on "Afgelopen 24 uur", and 16-12-2026 showed "lading om middernacht 55%
+  (gemeten)", no discharge to the grid below 0.6 kWh and no minimum-charge line.
+- Found in that check: the stored history had an hour without samples (07:00–08:00) inside a range booked as
+  covered, while Balans had those samples; the tile "Gemiste handel" and the 24-hour view said the measurements were
+  incomplete, and the other tiles had silently worked with an hour less. A leftover of the empty-delta rule of 7.8.
+  `controleer(w)` now splits restored coverage wherever two samples are more than ten minutes apart (`GAT`), so the
+  next own request fetches the hole; a restored range without any sample is dropped (hub status version 17,
+  `tests/historie-bron.cjs` case 27). With a real gap at the source this costs one own request per page load while
+  the gap is inside the window. Not yet seen live with version 17.
+- Postponed by the maintainer (21-12-2026): a second plan mode "maximum earnings" next to "start and end as actual".
+  Note for then: a free end level simply empties the battery; the round-trip plan (`rond`) is already computed.
+- Seen live with hub status version 17 (21-12-2026, around 14:15): after loading, one own request filled the hole and
+  the coverage was one piece of 26 hours; day total 21.5 kWh without "~"; the tile showed "€ 0,85 (7% van € 0,92
+  gehaald)" for the 24 hours up to 14:00 (plan 32.3 kWh charged and 33.3 kWh discharged to the grid, cost € 0.64;
+  actual 23.2 and 18.9 kWh, cost € 1.49; without selling on day-ahead maximum € 0.88, missed € 0.67; charge 94% at
+  the start, 33% at the end); the plan page opened on "Afgelopen 24 uur" with the same figures, a time axis from
+  14:00 to 14:00 and no day wording. Not seen live: a window across the year change, the limit path of the hub, the
+  2-year choice selected in the settings dialog, and anything on a phone.
+
+### Losses in three parts (maintainer's request, 21-12-2026)
+
+- The maintainer asked whether taking 85% on what was charged is enough, or whether import and export each need
+  their share, plus standby. Until 7.8 the tile "Verliezen" and the popup line "Omvormerverlies" took (100% − rte) of
+  what the battery charged in the period: the whole round-trip loss, booked at charging. Over a full cycle that is
+  right; per day or per 24 hours it is not (on 21-12-2026 the battery went from 94% to 33%, and the discharge losses
+  of energy charged the day before were nowhere). The 15% was also applied to the battery counter (after the
+  charging loss), and standby was missing although `rte` is defined without it.
+- `beVerliesDelen(laadDc, ontDc, uren, model)`: charging loses laadDc × (1/e − 1); discharging loses
+  ontDc × (1/ρ − e) (the battery itself plus the conversion); standby is idle × hours. Charging and discharging the
+  same energy together give exactly 1 − rte. One way that is √0.85 = 92.2% on average; in the model 93.9% per
+  direction for the inverter and 96.5% for the battery.
+- Tile (last 24 hours): `beDagTegelsVerlies(acc, model, aan, inkoopprijs)`; `beDagTegelsReken` now also keeps
+  `ontKwh`. Charging and discharging loss at the average charge price (the average import price when nothing was
+  charged), standby at the average import price. The title lost its percentage; the (i) gives the three parts.
+- Popup of "Resultaat vandaag" (since midnight): "Verliezen omvormer en accu" with sub-lines "bij laden", "bij
+  ontladen" and "stilstand", all at the import price of the line Import, then the break-even spread as before.
+- Not changed: Resultaten (`beVerliesResultaten`, whole months and years) still takes (100% − rte) of the charge,
+  without standby; "Inkoopprijs verkochte stroom" and "Handelswinst" divide by rte, which is right for energy that
+  went in and out.
+- Standby of the Deye SUN-12K-SG04LP3-EU, checked 21-12-2026: no manufacturer figure found (datasheets list none);
+  owners on akkudoktor.net report 80–85 W with a battery connected, 120–150 W with a current clamp and 30–45 W
+  without battery; the lab thread of April 2025 gave 72–77 W. On the maintainer's installation the battery is almost
+  never idle (one sample in 25 hours), so standby was estimated from the loss while discharging without solar
+  (battery power minus what reached house and grid): median 84 W at 0.5–1 kW, 88 W at 1–2 kW (1,273 samples), 124 W at
+  2–4 kW and 449 W at 4–12 kW; roughly 70 W of it does not grow with power. The default of 75 W fits. At 11–12 kW
+  the same samples gave 7% loss while charging and 3.7% while discharging at the inverter: the inverter does not
+  split the loss evenly, the model does. One day of data, the inverter's own meters.
+- Seen live with hub status version 18 (21-12-2026, about 14:45). Tile "Verliezen": € 2,44 (8,2 kWh): charging 1.5 kWh
+  (23.8 kWh from grid and solar gave 22.3 kWh in the battery), discharging 5.0 kWh (the battery gave off 50.8 kWh),
+  standby 1.8 kWh; under 7.8 the same tile showed 3.0 to 3.3 kWh that day. Popup of "Resultaat vandaag": "Verliezen
+  omvormer en accu 4,4 kWh × € 0,293 = € 1,29" with 1.2 kWh at charging, 2.1 kWh at discharging and 1.1 kWh standby.
+  The parts are rounded separately, so they can differ from the total by 0.1 kWh.
+- "Met of zonder accu", what the amounts rest on (maintainer's request, 21-12-2026, after asking whether standby,
+  the 85% and the contract start are in it): each tile has a third line (with battery: what was paid, losses
+  included; fixed: `beOvVastKort`, the term, when it was taken out and at what rate, or the own rate; dynamic: the
+  day-ahead price plus surcharge), a line under the tiles says how "without battery" is determined (the inverter's
+  measurement, or grid minus battery minus the loss model with its watts and percentage), and the table of today
+  names the fixed contract in its row and the loss model in its explanation. Hub status version 19.
+- Both fixed terms side by side (maintainer's request, 21-12-2026: "also 2 years fixed in that table"): with an ACM
+  rate chosen, the table of today has a row for 1 year fixed and one for 2 years or longer, each with its own
+  "Met accu ten opzichte van …", and the tiles have one for each (`za-vier`, four across from 1000 px), always 1 year
+  first. `beOvVastAnder(settings)` gives the settings with the other term; the second amount is the same import and
+  export at that contract's rate. The chosen term still drives the chart, the build-up and the table per day; a line
+  says so. The separate sentence about the other term is gone. With an own rate there is one row and one tile, as
+  before. Hub status version 20.
+
+## 22-12-2026: tiles on opening, tile "Opslag Balans", dice EMS, audit
+
+Hub status version 21. Tests: `tests/historie-bron.cjs` (cases 28–29), `tests/dag-tegels.cjs`,
+`tests/dag-tegels-dom.cjs`, `tests/dobbel-ems.cjs`, `tests/omvormerverlies.cjs`.
+
+- Measured live on opening Actueel with version 20: the plugin's tiles came 30 s after the script started. Cause, both
+  in `BEHistorie`:
+  1. the 30 s between two own requests (`EIGEN_TUSSENTIJD`) still applied without the limit. The day result asked
+     first, the tiles then needed an older begin, waited past `MAX_WACHT`, got a 429 and only succeeded on their next
+     attempt 15 s later;
+  2. on Actueel the first own request only fetched the whole window when the memory had nothing for the first
+     caller's begin. With an old stored piece it fetched from there, and the tiles (24 h and a quarter) needed a second
+     request.
+  Now: without the limit 2 s between own requests (`EIGEN_KORT`), 30 s only while the limit holds; on Actueel an own
+  request always starts from `t − VENSTER` (or from the end of the stored piece that covers it).
+- The last tile results are kept in `localStorage` (`be_dagtegels_v1`, under 4 kB: the result of `beDagTegelsReken`
+  and the three texts of "Gemiste handel"), per installation and settings. A next page shows them at once: the tiles
+  when their 24 hours ended at most 15 minutes ago (`BE_DAGTEGEL_OUD`), "Gemiste handel" up to an hour. Until there is
+  a result, the plugin's own tiles show "…" in a fixed order (`verlies`, `opslag`, `handel`, `gemist`). The main path
+  repeats every 15 s until one fresh complete result came in (`beDagTegels.vers`), then every minute.
+- Tile "Opslag Balans" (`beDagTegelsOpslag`): the € 0,02 per kWh on all import and export of the 24 hours, per quarter
+  as `beAllin` has it (incl. VAT; from 2027 export without VAT), bare without VAT. Not an extra cost: all-in it is
+  already inside the other tiles' prices; the explanation says so.
+- Dice EMS on "Beste plan achteraf" (`beOptDobbel`, `beOptDobbelHtml`, collapsed section `za-opt-dobbel`): a die per
+  quarter, 1 = charge at full power, 6 = discharge at full power, 3 = battery idle and house from the grid. The
+  maintainer said "2 and 4: do nothing" and did not name 5; the builder read "do nothing" as "no command, the battery
+  follows the house" and treats 5 the same. The maintainer confirmed this reading on 22-12-2026. `BE_DOBBEL` is the
+  only place it lives. Everything at the imbalance price, same loss model and year rules as the plan (the result of
+  `beOptimaal` now carries `verlies {e, rho, idle}`), end charge settled at the mean imbalance import price. 1,000
+  throws from a seed (default: the window start, so the same day shows the same throw; "Gooi opnieuw" takes a new one).
+- Audit by three agents (prices, loss model, storage). Fixed from it:
+  - tile `acc` sums split a sample pair at the zero crossing (as `actueelTelDagEnergie` and `beOvVandaag` do);
+  - popup standby counts the measured hours (`battery.ms`), as the tile does;
+  - the Actueel footnote (`actueelNootAllin`) and the tiles' explanation follow the year rules (the footnote had
+    € 0,11085 fixed; from 2027 it also says how export counts);
+  - the help text of the efficiency field no longer says the popup takes 100% − rte.
+- Open after the audit, not changed:
+  - solar charged directly on DC is treated three ways (tile and popup: with inverter loss; "Met of zonder accu":
+    lossless with a credit; optimizer: as AC). Equal without direct solar;
+  - the correction thuisbatterij has three periods: Financieel per month, popup, day status and optimizer per day or
+    24 hours, the tile "Inkoopprijs verkochte stroom" per bought kWh with all export counted as battery power. The sum
+    of daily volumes can be below the monthly one;
+  - share k of the correction is capped at 1 in `beVerlies` and `beDagTegelsVerkocht`; on DC counters the cap is `e`.
+    Equal at 85%, different above about 85.7% or with a factor above 1.1;
+  - `beVerlies` stand `'balans'` (Resultaten) treats Balans' 2027 export amounts as VAT-free, `naarIncl`, `boek` and
+    `beOvCalculate` as VAT-inclusive. Check against what Balans shows in January 2027;
+  - efficiency above 96.5% clamps `e` to 1, so features that use `e` take 96.5% and features that use `rte` take the
+    setting. A test allows 100 on purpose (`za-rte = 100 mag`);
+  - bare "Inkoopprijs verkochte stroom" and "Handelswinst" leave out the tax on lost kWh, so bare profit turns
+    positive earlier than the break-even spread says;
+  - `beOptVensterMarkt` differs from `actueelProjectieBereken` in planned quarters (no 0.02 kWh threshold, an unknown
+    price above the plan at the imbalance price, `carried` rows skipped);
+  - `monthDetail` shows "Opslag verkoop × € 0,02000" where 2027 amounts hold 0.02 / 1.21; totals are right.
+
+### Coulomb counter: no full rewrite and recalculation per poll (22-12-2026)
+
+Maintainer's go on 22-12-2026, after the storage audit. Measured live in the maintainer's browser: the record in
+IndexedDB `be-own-energy-soc-v1` held 421,616 rows (9.7 MB as JSON); every 15 s poll read it, merged it through a Map,
+wrote it back and recalculated all points. Main-thread stalls of 0.5 to 1.35 s per poll on a desktop, the `put` alone
+0.5 s. In node at that size: 1.7 to 2.6 s per poll before, 6 to 10 ms after, same final SoC.
+
+- `calculate(rows, settings, manual, resume)` in `src/coulomb-core-beta.js`: with `resume = {points, gaps, events}` it
+  continues after the last of those points. Every point already carried the full running state (`soc`, `input`,
+  `output`, the Ah sums, `uncertain`, `lowState`, `highState`, `boundaryState.lastRaw`, `reference`), so nothing was
+  added to a point. With `resume` the rows are not cleaned again: the caller passes valid, unique, ascending rows.
+- `compute()` in `src/coulomb-beta.js` finds how many leading rows equal those of the previous calculation and
+  resumes there. It starts over when the settings or the manual anchors changed, when the first row changed (pruning)
+  or when the previous points do not match the rows one to one.
+- `persist(incoming, anchor, force)` merges a poll in memory (`mergeTail`: only from the first incoming timestamp)
+  and writes IndexedDB at most once per `STORE_MS` (10 minutes), plus when the tab is hidden, on `pagehide`, for a
+  manual anchor and with `force`. The write still reads the stored record first and merges it (`mergeSorted`, one
+  pass), so a second tab's rows are adopted at each write instead of at each poll. Pruning after 30 days still
+  happens at a write.
+- Changed rule: on the same timestamp the row in memory now wins over the stored one. Before, the stored row won
+  over memory and the incoming row over both; since incoming rows now reach memory first and the write comes later,
+  the old order would undo a correction. `tests/coulomb-work.cjs` was adapted to the new write moments.
+- Rows not written yet are fetched again after a reload: the source keeps about 25 hours and a poll starts five
+  minutes before the last stored sample. They are lost only if the dashboard stays closed longer than that, when
+  there is a gap anyway.
+- Readers of the store see it up to 10 minutes late: the plan page's `haalSoc` (SoC at midnight of earlier days).
+- Not changed: the first calculation after loading still walks all rows (about 1.5 s in node at this size), and one
+  write still serializes the whole record (0.5 to 1 s, now every 10 minutes or in a hidden tab). Splitting the record
+  per day would fix both and needs a new store version.
+- Tests: `tests/coulomb-incremental.cjs` (resume equals a full calculation at random split points over 40 synthetic
+  series; the module after every poll equals a full merge and a full calculation; writes only when due; pruning; an
+  unsorted stored record; no IndexedDB). Eleven deliberate faults in the new code were each caught by it or by
+  `tests/coulomb-work.cjs`.
+- `extension/chrome/content.js` was reset to HEAD and synced again with `sync-extension` (99 of 111 hunks; the 12
+  refused ones are the parts that live in `afrr-market.js`, `epex.js` and `epex-bridge.js`, which were already edited
+  by hand); `extension/firefox/` was regenerated by the same command.
+- Seen live with hub status version 21 (22-12-2026, about 10:30), on the maintainer's installation:
+  - the plugin's tiles were filled 2 s after the page's first history request, with one own request for 24.4 hours
+    (119 ms); with version 20 this took 30 s. The four own tiles stood there with "…" until then;
+  - in 78 s after loading the Coulomb counter did no IndexedDB read or write, and no task ran longer than 110 ms
+    after the first seconds (version 20: 0.5 to 1.35 s per poll). A write when the tab was hidden took a 10 to 26 ms
+    read and a 0.35 to 1.05 s `put` of 422,900 rows;
+  - what remains each second is Balans' own `updateDataEverySecond`: `battery-chart.update` takes about 70 ms; the
+    plugin's chart hooks together take under 3 ms per update;
+  - on this installation the Coulomb counter has no capacity set ("Kies de rekencapaciteit"), so nothing is
+    calculated there; the stalls of version 20 were the reading and rewriting alone. The incremental calculation is
+    covered by the tests only.
+- After that check: a write for a hidden tab happens at most once a minute (the check itself hid the tab every
+  minute and showed a write each time); on `pagehide` always. The tile "Gemiste handel" no longer shows a negative
+  percentage when the real steering did worse than an idle battery ("-30% van € 0,98 gehaald"): it says what it cost
+  and what was attainable.
+- Found live with that build (22-12-2026, about 10:45): the plan page and the tile "Gemiste handel" gave different
+  actual costs for the same 24 hours (to 10:30): € 13,03 against € 12,41, with the same plan (€ 11,17). The page had
+  calculated right after loading, when `actueelRijen` held only a few quarters; the other hours counted at the plan's
+  prices (`onbekendKwh`), and because `markt` was not null the result counted as final. The tile had the same weakness
+  (its key only looked at `actueelRijen.length > 0`). Fixed, hub status version 22:
+  - `beOptVensterHeel(r)`: final only when the prices Actueel showed are known for every quarter
+    (`marktVolledig !== false`); page and tile keep retrying until then, at most once a minute;
+  - `beOptVensterWacht(r)`: more than a tenth of the exchanged energy has no such price. The tile then shows nothing
+    new and retries every 15 s, at most eight times; after that it shows the result and says what is missing. Such a
+    result is not stored in `be_dagtegels_v1`;
+  - `beOptRijenGenoeg`: the page uses `actueelRijen` only when it covers the window (two quarters may be missing),
+    otherwise it reads the price list itself (96 of 96 quarters live).
+- A real steering that did worse than an idle battery: the page now says 0% and what it cost, not "−95% van het
+  maximum gehaald"; the dice section says "duurder dan niets doen" instead of "−467% van het maximum".
+- Dice EMS seen live the same time: section, four tiles, "Gooi opnieuw", both charts and the explanation are there.
+- Hub status version 23 (22-12-2026, about 12:20). Seen live with version 22: plan page and tile gave the same amounts
+  over the same 24 hours. Also seen: opened directly on `#beste-plan`, the page said "metingen niet compleet" for two
+  minutes, although the memory covered the window completely; the second attempt then succeeded. A reload could not
+  repeat it, so the cause of that first failure is not known (a refused request and one from a hidden tab both look
+  like this). Two faults in the page made it visible: any failed request was reported as incomplete measurements, and
+  the next attempt came after one to two minutes. Now `haalVenster` retries three times, ten seconds apart
+  (`BE_PLAN_HERKANS`), shows "worden opgehaald" meanwhile, keeps an earlier result with its own times, names the real
+  reason afterwards, and looks again when a hidden tab becomes visible. Test: `tests/plan-pagina-ophalen.cjs` (runs the
+  real page code on its own clock; five deliberate faults were each caught).
+
+### Review of the whole 7.9 change before the release (22-12-2026, two agents without context)
+
+Hub status version 24. Every finding was checked in the code first; each fix has a test, and undoing the fix makes that
+test fail (`tests/plan-pagina-ophalen.cjs`, `dag-tegels-dom.cjs`, `venster-plan.cjs`, `financial-zonder-accu.cjs`,
+`accu-opgave.cjs`).
+
+- The 24-hour window of the plan page and of the tile "Gemiste handel" ends at the last quarter with a known imbalance
+  price (`beOptVensterEind`, at most two quarters back). Before, the page lost its result for the first minutes of
+  every quarter, with the advice to enter a TenneT key, because that price only arrives about 3.5 minutes later.
+- An incomplete first result no longer replaces or erases the stored tile "Gemiste handel" (`beDagTegelsPlanOud`).
+- A day that could not be stored (localStorage full) was requested again without end (97 requests in two minutes in
+  the reviewer's test). The copy in memory now goes first, and a day is refreshed once per page load (`herhaald`).
+- `forecast_api` (battery capacity) is asked again five minutes after a failed request; it used to be asked once.
+- Requests of the plan page fail after 20 seconds without an answer (`binnenTijd`); a hanging one blocked all days.
+- `planWens` allows 33 days: 32 days plus the hour of the change to winter time was refused.
+- Financieel, from 2027: the forecast calculated past days without the quarter data and so with another correction
+  thuisbatterij than the known balance; `beOvForecastLines` added that difference to the expected final balance.
+  `beOvForecast` now gets the same quarter cache.
+- Financieel, from 2027: a provisional day (own cache) has no battery counters; its zeros counted as "not charged",
+  labeled as an estimate that is too high. Now `corrBron` 'onbekend' and a line in the explanation. Open: storing
+  `beOvVandaag().corr` with the provisional day would give these one or two days their correction at once.
+- With the method 'omvormer', samples without battery power could count as covered in `beOptVenster`; more than five
+  minutes of them now falls back to the method 'net' or gives no result.
+- Not changed: the losses in the popup and the tile are amount × shown price, without the energy tax that the
+  correction gives back on lost energy from 2027. The explanation says so, all-in with the correction on.
+
+### After the review: tile layout and the clock over midnight (22-12-2026)
+
+- Hub status version 25. The tile "Gemiste handel" wrapped ("kostte € 0,61; € 0,84 was haalbaar") and pushed the values
+  of its row down, because Balans puts the value at the bottom of a tile (`justify-content: space-between`, seen live).
+  The text is now "(€ 0,84 haalbaar)"; what the steering cost is in the explanation. The values also stay at the top when
+  a tile does wrap (narrow screen).
+- `tests/jaarwissel-klok.cjs`: the same loaded code with the clock running over midnight into 2027, with the settings
+  the page script received in 2026. Script, chart and bid line switch per quarter without a reload, and the battery
+  correction turns itself on.
+- The plan page goes back 31 days by choice (`BE_PLAN_TERUG`). The limits further out: imbalance prices are kept for 60
+  days, `planWens` refuses anything older than 62 days, and the measured charge at midnight goes back 30 days (older
+  days use the estimate). A day takes about 6 kB of localStorage.
+
+### Second review of the whole change (22-12-2026, four agents without context, one part each)
+
+Hub status version 26. Parts: the year change across the whole script, Actueel (hub, tiles, popup, Coulomb counter),
+Financieel (`beOv*`, settings) and the plan (optimizer, dice, page, settlement prices). No fault was found in the core
+year rules, the correction arithmetic, the fixed-contract lookup, the energy balance of the plan (260 random days) or
+the incremental Coulomb counter (equal to a full calculation in 8,537 polls). Fixed, each with a test that fails when
+the fix is undone (`scratchpad` mutation run, 18 of 18):
+
+- Fact(uur)checker (`model`): netting only over the days up to 31-12-2026, against the import of those days; import
+  from 2027 is fully taxable, in its own year (`tijdKwh`, `werkelijkKwh`). Before, an invoice with 2027 days was
+  netted as a whole and a correct invoice came out as unfavourable. The battery correction is not in the checker, and
+  whether Balans bills the surcharge on 2027 export without VAT is not checked there either: no invoice with 2027 lines
+  has been seen. Test: `tests/factuur-saldering.cjs`.
+- Plan page, 24 hours: an earlier result stays at most three quarters when later windows keep failing (it stayed for
+  hours without a warning). A day that met HTTP 429 or the shared pause is retried by itself after the pause
+  (`pauzeer`), and a pause no longer uses up the one refresh per page load. The fetch status is kept per installation
+  (`haalId`).
+- Settlement prices (`src/afrr-market.js`): a chunk fetched long after the day only counts as final when the cache
+  holds at least one official price of that day; otherwise it is asked again after six hours (an empty or partial
+  answer used to block the day for 62 days). A price write that fails (storage full) is reported
+  (`poging.opslag`), and a status that cannot be stored is kept in memory (`planStatusGeheugen`), so no request per
+  minute follows. `poging.open` tells the page that the chunk reached "now", so the 24-hour window gets the right text.
+- Tiles: the result carries its installation (`uitKlant`); a result restored for the previously viewed installation is
+  dropped when `KLANT` is corrected, and is not stored under the new one. The fallback on Balans' rounded price is not
+  shown while the 24 hours span the year change (one conversion cannot serve two years).
+- Texts from 2027: Financieel month detail, chart tooltip and the "Met of zonder accu" build-up name the battery
+  correction instead of netting; "Met accu betaald" says how much correction is in it; the tariff chart note, the
+  price label tooltip and the badge on a planned export block no longer say "incl. btw" for export. The popup shows
+  the correction rate with four decimals (€ 0,1065), so that kWh × rate gives the amount next to it.
+- `beOvRteTekst`: the efficiency as text, rounded first (0.57 × 100 % 1 is not 0 in floating point and gave "57,0%");
+  "Met of zonder accu" no longer rounds 87.5% to 88% (`vg.model.rte` now has one decimal).
+
+Found and not fixed; decide before or after the release:
+
+- The plan moves battery content in whole steps (at 48.2 kWh and 12 kW about 0.1 kWh per quarter, 415 W). It cannot
+  follow a small house load from the battery. Until 2027 the leftover sells at nearly the import price; from 2027
+  export earns about € 0.19 less, and a battery that only follows the house then beats the "maximum" (196% and 229% in
+  the reviewer's flat-price days; no case on 260 trading-driven days). The page text says so from 2027. A real fix
+  needs a plan that can follow the house exactly (continuous content with interpolation, or a finer grid).
+- The dice is not on the same scale as the real steering: a throw's end charge is settled at the mean import price,
+  the real steering against the plan that ends at the same charge (up to € 3.61 difference on a maximum of € 12–13).
+- Financieel forecast rows get no battery correction; with a trading battery that also trips the 10,000 kWh check and
+  makes the forecast "Nog onbekend". The known balance has the same limit: above 10,000 taxable kWh per contract year
+  the energy tax is unknown (the next bracket is not implemented). Without netting an installation that imports about
+  46 kWh a day passes that limit in the second half of 2027.
+- The monthly correction from the quarter cache takes `min(gi, bc)` per quarter, while the battery counters of
+  results-v2 run minutes behind the grid meter (7.6). In the reviewer's simulation with a six-minute lag the volume
+  came out at 60 to 96% of the true one. Not measured live; the popup uses raw samples and is not affected.
+- The correction of the calendar month that contains the contract anniversary depends on whether the whole month or
+  only the contract year is loaded (first in November 2027 with a start on 4 November).
+- Break-even markers in the tariff chart sum the quarter results without the correction that the bar adds.
+- Coulomb counter with two tabs: a manual anchor or prune checkpoint reaches the other tab at its next write (up to
+  ten minutes; before 7.9 within 15 s), and two tabs holding different values for one timestamp do not converge.
+- The day view of the plan page reruns the whole search on every redraw (170 ms under 2027 rules in node).
+- The Resultaten loss column takes the year from `data-period`; the form of that attribute is not recorded and the
+  DOM function has no test.
+
+Tests added or repaired in the same round (by the reviewers, each shown to fail under its fault):
+
+- `tests/financial-zonder-accu.cjs` and `tests/instellingen-formulier.cjs`: the day status subtracts the correction and
+  uses `corrFactor`; the 10,000 kWh check counts import after the correction (also across New Year; the December row
+  turning unknown too is the documented 7.6 limit, pinned there); the dialog fields `za-corr`, `za-corrfactor`,
+  `za-accukwh`, `za-accukw`, `za-accumin` end to end; a stored `ebCorrectie: false` survives loading. Six faults that
+  passed every test before are now caught. An empty factor blocks saving even with the correction switched off; that is
+  not pinned.
+- `tests/historie-bron.cjs`: case 21 (no priority and no counter without the limit) and case 25 (an answer to a cursor
+  request without `replaceFrom` wipes nothing; it does extend coverage that is at most 100 s old, the empty-delta
+  rule) now test what they claim; case 27 covers the tail rule of `controleer`.
+- `tests/coulomb-incremental.cjs`: part A also in Ah mode with the voltage profile; the hidden-tab path goes through
+  `store()` and its listeners; a failed write leaves `storedAt` as it was. Known from writing them: the once-a-minute
+  rule of `store()` also counts from the start-up read, so a tab hidden within the first minute does not write
+  (`pagehide` does).
+- `tests/afrr-market.cjs` and `tests/afrr-market-dom.mjs` fail on the missing module `fake-indexeddb`, in 7.8 as well;
+  the changes to `src/afrr-market.js` are covered by `tests/plan-verrekenprijzen.cjs`.
