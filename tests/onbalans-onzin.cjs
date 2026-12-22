@@ -309,10 +309,14 @@ const goed = { ki: 0.10, ke: 0.09, klaar: true, bron: 'tenergy' };
   const start = q - 8 * Q, eind = start + Q, opslag = new Map();
   const c = { Date: Klok, window: { addEventListener() {} }, setTimeout() {}, clearTimeout() {},
     localStorage: { get length() { return opslag.size; }, key: i => [...opslag.keys()][i], getItem: k => opslag.get(k) || null, setItem: (k, v) => opslag.set(k, v), removeItem: k => opslag.delete(k) },
-    KLANT: 'test', beLokalePrijsHistorie: {}, actueelAan: false, BTW: 1.21, EB: 0.11085, OPSLAG: 0.02, ACTUEEL_SALDEERT: true,
+    KLANT: 'test', beLokalePrijsHistorie: {}, actueelAan: false, BTW: 1.21, EB: 0.11085, OPSLAG: 0.02,
     actueelRijen: [], actueelDagPunten: [], beLivePrijsRows: null };
   vm.createContext(c);
   vm.runInContext(cache, c);
+  // 7.9: jaarregels voor actueelAllin (beJaarRegels, beAllin).
+  vm.runInContext('var EB_JAAR = {"2025": 0.10154, "2026": 0.09161, "2027": 0.08802}, EB_BASIS = 0.09161;', c);
+  vm.runInContext(tussen('  function beOvFinite(', '\n  function beOvNormalize('), c);
+  vm.runInContext(tussen('  var BE_CORR_FACTOR = 1.1;', '  // 7.9: correctie van de dubbele energiebelasting'), c);
   vm.runInContext(tussen('  function beVoegPrijzenSamen(', '  async function beVerwerkBron('), c);
   vm.runInContext(tussen('  function actueelEuro(', '  var ACTUEEL_BRIDGE_CODE ='), c);
   vm.runInContext(tussen('  function actueelProjectieBereken(', '\n  // 7.6: dezelfde dag zonder accu'), c);

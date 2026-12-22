@@ -12,7 +12,8 @@
       for(const r of data.rows||[]){
         if(r.end<min||r.start>max)continue;
         if(previous!==null&&r.start>previous)out.push({x:previous,y:null});
-        const y=data.allin?r.price*data.btw+data.opslag+data.eb:r.price;
+        // 7.9: energiebelasting van het jaar van het kwartier (Nederlands kalenderjaar; op 1 januari altijd UTC+1).
+        const y=data.allin?r.price*data.btw+data.opslag+(data.jaren?.[new Date(r.start+3600000).getUTCFullYear()]?.eb??data.eb):r.price;
         out.push({x:r.start,y},{x:r.end,y});previous=r.end;
       }
       return out;
@@ -87,6 +88,8 @@
       const eb = buying && finance.allin ? finance.rates[deliveryDay.slice(-4)] : 0;
       if (!Number.isFinite(spot) || !Number.isFinite(eb) || eb < 0) return null;
       const fee = data.opslag * factor / data.btw;
+      // 7.9: vanaf 2027 geen btw op teruglevering (de saldering is voorbij): marktprijs min de opslag zonder btw.
+      if (!buying && finance.allin && deliveryDay.slice(-4) >= '2027') return spot - data.opslag / data.btw;
       // Exportvergoeding vóór de contractverrekening van energiebelasting.
       return (spot + eb) * factor + (buying ? fee : -fee);
     }
@@ -207,7 +210,8 @@
         const amount = block.total === null ? block.missing : sign + money.format(Math.abs(sign ? block.total : 0));
         let priceMode = '';
         if (block.total !== null) {
-          priceMode = data.planPrice.allin ? (block.direction === 'import' ? 'All-in' : 'Incl. btw') : 'Excl. EB/btw';
+          // 7.9: vanaf 2027 telt geplande teruglevering zonder btw (zie financialForecastPrice).
+          priceMode = data.planPrice.allin ? (block.direction === 'import' ? 'All-in' : new Date(block.start + 3600000).getUTCFullYear() >= 2027 ? 'Zonder btw' : 'Incl. btw') : 'Excl. EB/btw';
         }
         if (block.expected) priceMode = priceMode ? 'verwacht · ' + priceMode : 'verwacht';
         const width = Math.min(max - min, Math.ceil(Math.max(

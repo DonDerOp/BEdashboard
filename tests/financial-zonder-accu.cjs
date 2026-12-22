@@ -50,7 +50,10 @@ assert.equal(cmp.tarief,0.3140);assert.equal(cmp.tariefJaar,'2027');assert.equal
 tot(cmp.day,8.99*12/365,'vaste levering per dag uit € 8,99 per maand',1e-12);assert.deepEqual(plat(cmp.feed),{'2026':0.0858,'2027':0.0858});assert.deepEqual(plat(cmp.feedCost),{'2026':0.123,'2027':0.0453});
 assert.equal(cmp.dynFee,0.0182);assert.equal(cmp.dynFeeTerug,'bij');assert.equal(cmp.dynUur,false);
 assert.equal(c.beOvSettings.salderen,false);assert.equal(c.beOvSettings.eligible,80);
-tot(c.beOvCmpKaal(c.beOvSettings),0.3140-EB27*1.21,'kaal uit het aanbod: € 0,2075',1e-12);tot(c.beOvCmpKaal(c.beOvSettings),0.2075,'afgerond',5e-5);
+// 7.9: de standaard is de ACM-mediaan bij de start van het contractjaar (hier 1-1-2026: januari 2026, € 0,244 incl. EB 2026).
+assert.equal(cmp.vastBron,'acm');tot(c.beOvCmpKaal(c.beOvSettings,'2026-03-01'),0.244-EB*1.21,'kaal uit de ACM-mediaan 1 jaar vast van januari 2026',1e-12);
+const aanbodEigen=Object.assign({},c.beOvSettings,{compare:Object.assign({},cmp,{vastBron:'eigen'})});
+tot(c.beOvCmpKaal(aanbodEigen),0.3140-EB27*1.21,'kaal uit het aanbod: € 0,2075',1e-12);tot(c.beOvCmpKaal(aanbodEigen),0.2075,'afgerond',5e-5);
 // Een bewaarde versie 2 wordt overgenomen: getallen, keuzes en schakelaars; onzin valt terug op de standaard.
 cmp=c.beOvCompareLees({versie:2,meting:'omvormer',verlies:'meting',idleW:70,rte:86,pvEff:98,vandaag:false,tarief:0.3,tariefJaar:'kaal',day:0.3,feed:{'2026':null,'2027':0.09,'2028':0.1},feedCost:{'2027':0.04},dynFee:0.021,dynFeeTerug:'af',dynDay:0.19,dynUur:true});
 assert.equal(cmp.verlies,'meting');assert.equal(cmp.idleW,70);assert.equal(cmp.rte,86);assert.equal(cmp.pvEff,98);assert.equal(cmp.vandaag,false);assert.equal(cmp.tarief,0.3);assert.equal(cmp.tariefJaar,'kaal');
@@ -69,7 +72,10 @@ const laadOntlaad=Array.from({length:96},(_,i)=>i<48?[0.5,0,0.3,0,0.2,0]:[0,0.1,
 let d=c.beOvKwartierDag(bron('2026-03-01',laadOntlaad),'2026-03-01');
 assert.equal(d.t,start('2026-03-01'));assert.equal(d.w.length,24);assert.equal(d.l.length,96);assert.equal(d.s.length,96);
 assert.equal(d.w[0],800,'4 × (0,5 − 0,3)');assert.equal(d.w[23],400,'4 × (−0,1 + 0,2)');assert.equal(d.c[0],1200);assert.equal(d.c[23],0);
-assert.equal(d.d[0],0);assert.equal(d.d[23],800,'ontladen per uur');assert.equal(d.k[0],0);
+assert.equal(d.d[0],0);assert.equal(d.d[23],800,'ontladen per uur');
+// 7.9: per kwartier ook afname, teruglevering, laden en ontladen (correctie thuisbatterij, beste plan).
+assert.deepEqual([d.gi[0],d.ge[0],d.bc[0],d.bd[0]],[500,0,300,0]);assert.deepEqual([d.gi[95],d.ge[95],d.bc[95],d.bd[95]],[0,100,0,200]);
+assert.equal(c.beOvKwartierVol(d),true);assert.equal(c.beOvKwartierVol(Object.assign({},d,{gi:undefined})),false,'dag uit een eerdere versie');assert.equal(c.beOvKwartierVol(Object.assign({},d,{bd:d.bd.slice(1)})),false);assert.equal(d.k[0],0);
 assert.equal(d.l[0],200);assert.equal(d.l[95],100);assert.equal(som(d.s),0);assert.equal(d.z,false);
 assert.equal(c.beOvKwartierGeldig(d),true);
 let s1=c.beOvKwartierSom(d,VRIJ,null,'net');tot(s1.imp,14.4,'afname zonder accu');tot(s1.exp,0,'geen teruglevering');assert.equal(s1.prijs,false);tot(s1.ac,14.4,'lading');tot(s1.ont,9.6,'ontlading');assert.equal(s1.uren,24);
@@ -244,7 +250,7 @@ let s=settings(null,juist);
 function vergelijk(st,a,b,kw,pr,rijen,vandaag){rijen=rijen||rows;return c.beOvVergelijk(rijen,st,a,b,kw,pr,vandaag||'2099-01-01');}
 let v=vergelijk(s,'2026-03-01','2026-03-31',cache,prijzen);
 assert.equal(v.days,10,'dag zonder kwartierdata, voorlopige dag en dag zonder accugegevens vallen af');assert.equal(v.prijsOntbreekt,0);
-assert.equal(v.meting,'omvormer');assert.equal(v.metingTerugval,false);assert.equal(v.metingVerdacht,false);assert.equal(v.afwijkend,0);assert.deepEqual(plat(v.model),{idleW:80,rte:87});
+assert.equal(v.meting,'omvormer');assert.equal(v.metingTerugval,false);assert.equal(v.metingVerdacht,false);assert.equal(v.afwijkend,0);assert.deepEqual(plat(v.model),{idleW:80,rte:87.1},'het rendement op één decimaal: 0,965 × 0,95² = 87,09%');
 tot(v.vast.imp,IMP,'afname');tot(v.vast.exp,EXP,'teruglevering');tot(v.dyn.imp,IMP,'zelfde volumes dynamisch');tot(v.verbruik,96,'verbruik in huis');
 tot(v.vast.stroom,(IMP-EXP)*(KAAL+EBB),'vast contract: alles gesaldeerd');tot(v.vast.vast,10*0.25,'vaste levering vast');
 tot(v.dyn.stroom,IMP*(0.121+0.02)-EXP*(0.121-0.02)+(IMP-EXP)*EBB,'dynamisch contract');tot(v.dyn.vast,10*0.2,'vaste levering dynamisch');
@@ -277,6 +283,95 @@ let o=vergelijk(settings(null,Object.assign({},juist,{tarief:v.breakEven})),'202
 const allin=settings(null,Object.assign({},juist,{tarief:KAAL+EBB,tariefJaar:'2026'}));v=vergelijk(allin,'2026-03-01','2026-03-31',cache,prijzen);
 o=vergelijk(settings(null,Object.assign({},juist,{tarief:v.breakEven,tariefJaar:'2026'})),'2026-03-01','2026-03-31',cache,prijzen);tot(o.vast.bespaard,0,'omslagpunt all-in');
 tot(v.breakEven-EBB,vergelijk(s,'2026-03-01','2026-03-31',cache,prijzen).breakEven,'zelfde omslagpunt, andere eenheid');
+// 7.9: de ACM-mediaan 1 jaar vast bij de start van elk contractjaar (vastBron 'acm'; keuze van de beheerder, 21-12-2026).
+{
+ const oudStart=c.cfg.start;c.cfg.start=new Date('2025-11-04T00:00:00');
+ let a=c.beOvVastAcm('2026-03-01');assert.equal(a.begin,'2025-11-04');assert.equal(a.gebruikt,'2025-11');assert.equal(a.tarief,0.26);assert.equal(a.jaar,'2025');assert.equal(a.buiten,'');
+ assert.equal(c.beOvVastAcm('2025-11-04').gebruikt,'2025-11','eerste dag van het contract');assert.equal(c.beOvVastAcm('2026-11-03').gebruikt,'2025-11','laatste dag van het eerste contractjaar');
+ a=c.beOvVastAcm('2026-11-04');assert.equal(a.gebruikt,'2026-11','verlengd op de jaardag');assert.equal(a.tarief,0.348);
+ tot(c.beOvDagstand({dekking:1,vast:1,dyn:1,voorraad:0,laad:{}},{imp:0,exp:0,inkoop:0,verkoop:0},settings({rates:{'2025':0.10154,'2026':EB,'2027':EB27}},{vastBron:'acm'}),'2026',null,'2026-03-01').tariefVast,0.26-0.10154*1.21+EBB,'de dagstand rekent met het contractjaar van de dag',1e-9);
+ a=c.beOvVastAcm('2027-12-01');assert.equal(a.maand,'2027-11');assert.equal(a.gebruikt,'2026-12','na de tabel: de nieuwste maand');assert.equal(a.buiten,'later');
+ c.cfg.start=new Date('2024-06-01T00:00:00');a=c.beOvVastAcm('2024-08-01');assert.equal(a.gebruikt,'2025-01','vóór de tabel: de oudste maand');assert.equal(a.buiten,'eerder');
+ for(const m of ['2025-01','2025-12','2026-01','2026-12'])assert(c.BE_VAST_ACM[m]>0.2&&c.BE_VAST_ACM[m]<0.4,'tabel '+m);assert.equal(Object.keys(c.BE_VAST_ACM).length,24);
+ c.cfg.start=new Date('2025-11-04T00:00:00');
+ const EB25=0.10154,rates={'2025':EB25,'2026':EB,'2027':EB27};
+ const acm=settings({rates},Object.assign({},juist,{vastBron:'acm'}));
+ tot(c.beOvCmpKaal(acm,'2026-03-01'),0.26-EB25*1.21,'kaal: mediaan min de EB van het jaar van die maand',1e-12);
+ tot(c.beOvCmpTarief(acm,'2026','2026-03-01').vastAf,0.26-EB25*1.21+EBB,'afname in 2026: levering vast, EB van 2026',1e-12);
+ assert(Number.isNaN(c.beOvCmpKaal(settings({rates:{'2026':EB}},{vastBron:'acm'}),'2026-03-01')),'EB 2025 onbekend: geen bedrag');
+ // Binnen één contractjaar is de ACM-mediaan hetzelfde als een eigen tarief met die waarde en dat belastingjaar.
+ const eigen=settings({rates},Object.assign({},juist,{vastBron:'eigen',tarief:0.26,tariefJaar:'2025'}));
+ const va=vergelijk(acm,'2026-03-01','2026-03-31',cache,prijzen),ve=vergelijk(eigen,'2026-03-01','2026-03-31',cache,prijzen);
+ tot(va.vast.totaal,ve.vast.totaal,'ACM = eigen tarief met dezelfde waarde',1e-9);
+ assert.equal(va.breakEven,null,'bij ACM geen omslagpunt als tarief');tot(va.breakEvenPlus,ve.breakEvenPlus,'wel als verschil met de mediaan',1e-9);tot(ve.breakEven,0.26+ve.breakEvenPlus,'eigen: tarief + verschil',1e-12);
+ const oa=vergelijk(settings({rates},Object.assign({},juist,{vastBron:'acm',vastPlus:va.breakEvenPlus})),'2026-03-01','2026-03-31',cache,prijzen);tot(oa.vast.bespaard,0,'omslagpunt ACM');
+ // Over de jaardag heen (5 maart): 1 t/m 4 maart rekenen met maart 2025 (EB 2025), 5 t/m 10 maart met maart 2026 (EB 2026).
+ c.cfg.start=new Date('2025-03-05T00:00:00');
+ const v2=vergelijk(acm,'2026-03-01','2026-03-31',cache,prijzen);
+ const e1=vergelijk(settings({rates},Object.assign({},juist,{vastBron:'eigen',tarief:0.27,tariefJaar:'2025'})),'2026-03-01','2026-03-31',cache,prijzen);
+ const e2=vergelijk(settings({rates},Object.assign({},juist,{vastBron:'eigen',tarief:0.239,tariefJaar:'2026'})),'2026-03-01','2026-03-31',cache,prijzen);
+ v2.dagen.forEach((x,i)=>tot(x.vast,(x.key<'2026-03-05'?e1:e2).dagen[i].vast,'per contractjaar: '+x.key,1e-9));
+ assert(v2.dagen.some(x=>x.key<'2026-03-05')&&v2.dagen.some(x=>x.key>='2026-03-05'),'beide contractjaren in de test');
+ // 2 jaar of langer vast (acm2): om de twee jaar verlengd, met de eigen reeks van de ACM.
+ c.cfg.start=new Date('2025-03-05T00:00:00');
+ let b=c.beOvVastAcm('2026-03-01','acm2');assert.equal(b.begin,'2025-03-05');assert.equal(b.eind,'2027-03-04');assert.equal(b.gebruikt,'2025-03');assert.equal(b.tarief,0.27);assert.equal(b.twee,true);
+ assert.equal(c.beOvVastAcm('2027-03-04','acm2').gebruikt,'2025-03','laatste dag van de twee jaar');
+ b=c.beOvVastAcm('2027-03-05','acm2');assert.equal(b.begin,'2027-03-05');assert.equal(b.gebruikt,'2026-12','verlengd na twee jaar; na de tabel de nieuwste maand');assert.equal(b.buiten,'later');
+ assert.equal(c.beOvVastAcm('2026-03-10','acm').gebruikt,'2026-03','1 jaar vast verlengt wel op 5 maart 2026');
+ assert.equal(Object.keys(c.BE_VAST_ACM2).length,24);for(const m of Object.keys(c.BE_VAST_ACM2))assert(c.BE_VAST_ACM2[m]>0.2&&c.BE_VAST_ACM2[m]<0.4&&c.BE_VAST_ACM[m]>0,'tabel 2 '+m);
+ const acm2=settings({rates},Object.assign({},juist,{vastBron:'acm2'}));
+ tot(c.beOvCmpKaal(acm2,'2026-03-20'),0.27-EB25*1.21,'2 jaar: ook na de jaardag het tarief van maart 2025',1e-12);
+ // Over de jaardag heen blijft 2 jaar vast op maart 2025 staan; 1 jaar vast gaat naar maart 2026.
+ const v3=vergelijk(acm2,'2026-03-01','2026-03-31',cache,prijzen);
+ v3.dagen.forEach((x,i)=>tot(x.vast,e1.dagen[i].vast,'2 jaar vast: '+x.key,1e-9));
+ // De andere looptijd staat er ter vergelijking bij, in beide richtingen.
+ tot(v3.altVast.totaal,v2.vast.totaal,'bij 2 jaar: wat 1 jaar had gekost',1e-9);assert.equal(v3.altVast.bron,'acm');
+ tot(v2.altVast.totaal,v3.vast.totaal,'bij 1 jaar: wat 2 jaar had gekost',1e-9);assert.equal(v2.altVast.bron,'acm2');tot(v2.altVast.bespaard,v3.vast.bespaard,'en het verschil door de accu',1e-9);
+ assert.equal(e1.altVast,undefined,'bij een eigen tarief geen andere looptijd');
+ const p3=nette(c.beOvPaneelHtml(v3,acm2,ctx()));
+ assert(p3.includes('contract van twee jaar vanaf '+c.beOvDagTekst('2025-03-05')+' 2025: ACM-mediaan 2 jaar of langer vast van maart 2025, € 0,270'),'uitleg 2 jaar');
+ assert(p3.includes('Na twee jaar verleng je'));
+ // Beide looptijden hebben een eigen tegel, altijd eerst 1 jaar en dan 2 jaar; de gekozen looptijd bepaalt de rest.
+ const p2=nette(c.beOvPaneelHtml(v2,acm,ctx()));
+ for(const [pan,v,gekozen] of [[p3,v3,'2 jaar vast'],[p2,v2,'1 jaar vast']]){
+  assert(pan.includes('<div class="summary za-tegels za-vier">'),'vier tegels');
+  const i1=pan.indexOf('<small>Zonder accu · 1 jaar vast</small>'),i2=pan.indexOf('<small>Zonder accu · 2 jaar vast</small>'),id=pan.indexOf('<small>Zonder accu · dynamisch contract</small>');
+  assert(i1>0&&i2>i1&&id>i2,'volgorde: 1 jaar, 2 jaar, dynamisch');assert(!pan.includes('<small>Zonder accu · vast contract</small>'));
+  assert(pan.includes('De grafiek en de tabellen hieronder rekenen met '+gekozen+';'));assert(!pan.includes(' in plaats van 1 jaar vast')&&!pan.includes(' in plaats van 2 jaar of langer vast'),'de losse regel is weg');
+  const eigenTegel=gekozen==='1 jaar vast'?i1:i2,anderTegel=gekozen==='1 jaar vast'?i2:i1;
+  assert(pan.slice(eigenTegel,eigenTegel+200).includes('<strong>'+nette(c.beOvKostenTekst(v.vast.totaal))+'</strong>'),'de gekozen looptijd: '+gekozen);
+  assert(pan.slice(anderTegel,anderTegel+200).includes('<strong>'+nette(c.beOvKostenTekst(v.altVast.totaal))+'</strong>'),'de andere looptijd');
+ }
+ assert(p3.includes('2 jaar of langer vast, afgesloten '+c.beOvDagTekst('2025-03-05')+' 2025 voor € 0,270</small>')&&p3.includes('1 jaar vast, afgesloten '+c.beOvDagTekst('2025-03-05')+' 2025 voor € 0,270 en '+c.beOvDagTekst('2026-03-05')+' 2026 voor € 0,239</small>'),'onder elke tegel zijn eigen contract');
+ // Met een eigen tarief blijft het bij één tegel "vast contract".
+ const pe=nette(c.beOvPaneelHtml(e1,settings({rates},Object.assign({},juist,{vastBron:'eigen',tarief:0.27,tariefJaar:'2025'})),ctx()));
+ assert(pe.includes('<div class="summary za-tegels">')&&pe.includes('<small>Zonder accu · vast contract</small>')&&!pe.includes('rekenen met'));
+ c.cfg.start=oudStart;
+}
+// Inlezen: wie vóór 7.9 een eigen tarief had, houdt dat; wie de standaard had, krijgt de ACM-mediaan.
+assert.equal(c.beOvCompareLees({}).vastBron,'acm');assert.equal(c.beOvCompareLees({versie:2,tarief:0.3}).vastBron,'eigen');
+assert.equal(c.beOvCompareLees({versie:2,tarief:0.314,tariefJaar:'2027'}).vastBron,'acm');assert.equal(c.beOvCompareLees({versie:2,tarief:0.314,tariefJaar:'2026'}).vastBron,'eigen');
+assert.equal(c.beOvCompareLees({versie:2,vastBron:'eigen'}).vastBron,'eigen');assert.equal(c.beOvCompareLees({versie:2,vastBron:'acm',tarief:0.3}).vastBron,'acm');assert.equal(c.beOvCompareLees({versie:2,vastBron:'x'}).vastBron,'acm');assert.equal(c.beOvCompareLees({versie:2,vastBron:'acm2',tarief:0.3}).vastBron,'acm2');
+assert.equal(c.beOvCompareLees({tarief:0.3}).vastBron,'acm','een testversie zonder versie 2 vervalt: de standaard');
+// 7.9: de correctie thuisbatterij en de accu voor het beste plan bij het inlezen. Een uitgezette correctie blijft uit:
+// dat is een keuze, geen ontbrekend veld. Alleen wat ontbreekt of geen aan/uit is, krijgt de standaard: aan, factor
+// 1,1, laagste lading 5%, capaciteit en vermogen leeg.
+assert.equal(c.beOvCompareLees({versie:2,ebCorrectie:false}).ebCorrectie,false,'uitgezet blijft uit');assert.equal(c.beOvCompareLees({versie:2,ebCorrectie:true}).ebCorrectie,true);
+for(const geen of [undefined,null,0,'','nee','false'])assert.equal(c.beOvCompareLees({versie:2,ebCorrectie:geen}).ebCorrectie,true,'geen aan/uit: de standaard ('+geen+')');
+assert.equal(c.beOvCompareLees({ebCorrectie:false}).ebCorrectie,true,'een testversie zonder versie 2 vervalt: de standaard');
+cmp=c.beOvCompareLees({versie:2,ebCorrectie:false,corrFactor:1.25,accuKwh:48.2,accuKw:12,accuMin:10});
+assert.equal(cmp.corrFactor,1.25);assert.equal(cmp.accuKwh,48.2);assert.equal(cmp.accuKw,12);assert.equal(cmp.accuMin,10);
+cmp=c.beOvCompareLees({versie:2,tarief:0.3});
+assert.equal(cmp.ebCorrectie,true,'bewaard door 7.6 t/m 7.8, zonder deze velden: aan');assert.equal(cmp.corrFactor,1.1);assert.equal(cmp.accuMin,5);assert.equal(cmp.accuKwh,undefined);assert.equal(cmp.accuKw,undefined);
+// Hetzelfde via de opslag van de browser: een tweede context leest bij het laden wat 7.9 bewaarde. Na herladen staat
+// de correctie nog uit; zonder bewaarde instellingen staat ze aan.
+for(const [bewaard,aan,factor,kwh] of [[{schema:2,salderen:true,compare:{versie:2,vastBron:'acm',ebCorrectie:false,corrFactor:1.25,accuKwh:48.2,accuKw:12,accuMin:10}},false,1.25,48.2],[null,true,1.1,undefined]]){
+ const opslag2=new Opslag();if(bewaard)opslag2.setItem('be_overzicht_settings_v1',JSON.stringify(bewaard));
+ const c2={localStorage:opslag2,LEV_DAG:0.21839,TRA_DAG:1.30365,EB_JAAR:{'2026':EB,'2027':EB27},VER_JAAR:{'2026':519.80},NET_JAAR:{'2026':1.30365}};
+ vm.createContext(c2);vm.runInContext(between('  var beOvDefault = {','  function beOvNormalize(')+';this.beOvSettings=beOvSettings;',c2);
+ assert.equal(c2.beOvSettings.compare.ebCorrectie,aan,'correctie na het laden');assert.equal(c2.beOvSettings.compare.corrFactor,factor);assert.equal(c2.beOvSettings.compare.accuKwh,kwh);
+ assert.equal(c2.beOvSettings.compare.vastBron,'acm');assert.equal(c2.beOvSettings.compare.accuMin,bewaard?10:5);
+}
 // Selectie: eerste, laatste, enige dag; buiten de data niets.
 assert.equal(vergelijk(s,'2026-03-01','2026-03-01',cache,prijzen).days,1);assert.equal(vergelijk(s,'2026-03-10','2026-03-31',cache,prijzen).days,1);
 v=vergelijk(s,'2026-04-01','2026-04-30',cache,prijzen);assert.equal(v.days,0);assert.equal(v.vast,null);assert.equal(v.dyn,null);assert.equal(v.met,null);assert.equal(v.breakEven,null);assert.deepEqual(plat(v.dagen),[]);assert.equal(v.verliesGemeten,null);assert.equal(v.alt,null);assert.equal(v.metingVerdacht,false);
@@ -444,7 +539,8 @@ assert.deepEqual(Object.keys(c.beOvKwartierLees('demo')),['2026-03-01']);assert.
 assert.equal(c.beOvKwartierGeldig(c.beOvKwartierLees('demo')['2026-03-01']),true,'heen en terug door de opslag');
 assert.equal(c.beOvKwartierSchrijf('ander',{'2026-03-05':{leeg:1}}),true);assert.deepEqual(Object.keys(c.beOvKwartierLees('demo')),['2026-03-01']);
 assert.equal(c.beOvKwartierSchrijf('demo',{'2026-03-02':cacheOmv['2026-03-02']}),true);assert.deepEqual(Object.keys(c.beOvKwartierLees('demo')).sort(),['2026-03-01','2026-03-02'],'samenvoegen bij het schrijven');
-assert(opslag.getItem('be_zonder_accu_v4:demo').length<3000,'twee dagen passen ruim in 3 kB: '+opslag.getItem('be_zonder_accu_v4:demo').length);
+// 7.9: met afname, teruglevering, laden en ontladen per kwartier (correctie thuisbatterij, beste plan) ongeveer 2 kB per dag.
+assert(opslag.getItem('be_zonder_accu_v4:demo').length<4500,'twee dagen passen in 4,5 kB: '+opslag.getItem('be_zonder_accu_v4:demo').length);
 opslag.setItem('be_zonder_accu_v4:demo','{kapot');assert.deepEqual(Object.keys(c.beOvKwartierLees('demo')),[]);
 opslag.setItem('be_epex_historie_v1','{kapot');assert.deepEqual(plat(c.beOvPrijsLees()),{});
 opslag.setItem('be_epex_historie_v1',JSON.stringify(prijzen));assert.equal(Object.keys(c.beOvPrijsLees()).length,Object.keys(prijzen).length);
@@ -487,6 +583,9 @@ va=c.beOvVandaag(monsters(()=>({l:400,p:0,bo:0})),m0,heleDag,settings(),null);as
 // Gaten van meer dan vijf minuten tellen niet mee en worden gemeld.
 const metGat=monsters(()=>({l:400,p:0,bo:0})).filter(r=>r.t<=m0+2*uur||r.t>=m0+3*uur);
 va=c.beOvVandaag(metGat,m0,heleDag,settings(),tien);tot(va.imp,9.2,'een uur gat');assert.equal(va.deel,true);assert.equal(va.dekking,23*uur);
+// 7.9: correctie thuisbatterij van vandaag: per kwartier min(afname, laden) en min(teruglevering, ontladen) uit po en bo.
+va=c.beOvVandaag(monsters(u=>u<12?{l:400,p:0,bo:-2000,po:2400}:{l:400,p:0,bo:3000,po:-2600}),m0,heleDag,settings(),tien);tot(va.corr.laad,24,'geladen uit het net',0.1);tot(va.corr.ont,31.2,'ontladen naar het net',0.1);
+va=c.beOvVandaag(monsters(()=>({l:400,p:0,bo:0})),m0,heleDag,settings(),tien);assert.equal(va.corr,null,'zonder netmeting geen correctie');
 va=c.beOvVandaag(monsters(()=>({l:400,p:0,bo:0}),300000),m0,heleDag,settings(),tien);tot(va.imp,9.6,'precies vijf minuten tussen metingen telt');
 va=c.beOvVandaag(monsters(()=>({l:400,p:0,bo:0}),300001,m0,m0+uur),m0,m0+uur,settings(),tien);tot(va.imp,0,'iets meer dan vijf minuten niet');assert.equal(va.dekking,0);assert.equal(va.vast,null);
 // Ongesorteerd, dubbele tijd, kapotte of onvolledige rijen: overgeslagen.
@@ -586,6 +685,22 @@ ds=c.beOvDagstand(Object.assign({},zaDag,{laad:undefined}),metDag,settings(),'20
 // Het Balans-contract saldeert niet, en 2027: geen energiebelasting terug; in 2027 ook geen btw op teruglevering.
 tot(c.beOvDagstand(zaDag,metDag,settings({salderen:false}),'2026').betaald,6+30*EBB-0.3,'niet salderen');
 tot(c.beOvDagstand(zaDag,metDag,settings(),'2027').betaald,6+30*EB27*1.21-0.3/1.21,'2027');
+// 7.9: vanaf 2027 gaat de correctie thuisbatterij van vandaag eraf (za.corr uit beOvVandaag). 20 kWh uit het net
+// geladen en 15 kWh naar het net ontladen: min(1,1 × 15; 20) = 16,5 kWh zonder energiebelasting (incl. btw). De
+// kostprijs van wat nog in de accu zit blijft de gemiddelde inkoopprijs: (6 + 30 × EB) / 30 per kWh, 10 kWh.
+const zaCorr=Object.assign({},zaDag,{corr:{laad:20,ont:15}}),eb27=EB27*1.21,zonderCorr=6+30*eb27-0.3/1.21;
+ds=c.beOvDagstand(zaCorr,metDag,settings(),'2027');
+tot(ds.corrKwh,16.5,'correctie van vandaag',1e-9);tot(ds.corrEur,16.5*eb27,'correctie in euro',1e-9);tot(ds.betaald,zonderCorr-16.5*eb27,'betaald na de correctie',1e-9);
+tot(ds.kosten,zonderCorr-16.5*eb27-10*(6+30*eb27)/30,'kosten van vandaag na de correctie',1e-9);tot(ds.verschilVast,zonderCorr-16.5*eb27-10*(6+30*eb27)/30-5,'het verschil met vast volgt',1e-9);
+// De ingestelde verliescorrectiefactor: 1,2 geeft min(18; 20) = 18 kWh, 1,5 geeft min(22,5; 20) = 20 kWh (nooit meer
+// dan uit het net geladen). Een factor buiten 1 tot 2, of geen getal, rekent met 1,1.
+for(const [factor,kwh] of [[1.2,18],[1,15],[1.5,20],[2,20],[0.9,16.5],[2.5,16.5],['1,2',16.5],[null,16.5]]){
+ ds=c.beOvDagstand(zaCorr,metDag,settings(null,{corrFactor:factor}),'2027');tot(ds.corrKwh,kwh,'factor '+factor,1e-9);tot(ds.betaald,zonderCorr-kwh*eb27,'betaald bij factor '+factor,1e-9);
+}
+// Uitgezet, zonder meting van net en accu (corr ontbreekt) of in 2026: geen correctie.
+ds=c.beOvDagstand(zaCorr,metDag,settings(null,{ebCorrectie:false}),'2027');assert.equal(ds.corrKwh,0);assert.equal(ds.corrEur,0);tot(ds.betaald,zonderCorr,'correctie uitgezet',1e-9);
+ds=c.beOvDagstand(Object.assign({},zaDag,{corr:null}),metDag,settings(),'2027');assert.equal(ds.corrKwh,0);tot(ds.betaald,zonderCorr,'zonder meting',1e-9);
+ds=c.beOvDagstand(zaCorr,metDag,settings(),'2026');assert.equal(ds.corrKwh,0);tot(ds.betaald,6+30*EBB-0.3-2*EBB,'2026: saldering, geen correctie',1e-9);
 // Dynamisch nog zonder prijzen: alleen het vaste verschil. Onbruikbare invoer: niets.
 ds=c.beOvDagstand(Object.assign({},zaDag,{dyn:null}),metDag,settings(),'2026');assert.equal(ds.verschilDyn,null);assert.equal(ds.dyn,null);assert(Number.isFinite(ds.verschilVast));
 for(const [a,b,st,j] of [[null,metDag,settings(),'2026'],[Object.assign({},zaDag,{dekking:0}),metDag,settings(),'2026'],[Object.assign({},zaDag,{vast:null}),metDag,settings(),'2026'],[zaDag,null,settings(),'2026'],
@@ -611,6 +726,10 @@ assert.equal(c.beOvKostenTekst(12.345).replace(/ /g,' '),'€ 12,35');assert.eq
 // Het volledige paneel: tegels, grafiek, opbouw, per dag, kanttekeningen, uitleg en knoppen.
 v=vergelijk(sRuim,'2026-03-01','2026-03-31',cache,prijzen);
 let paneel=nette(c.beOvPaneelHtml(v,sRuim,ctx()));
+// De regel energiebelasting in de opbouw noemt wat er in de periode geldt: saldering tot en met 2026, daarna de correctie
+// thuisbatterij, en beide als de periode over de jaarwisseling loopt (review 22-12-2026: er stond altijd "na saldering").
+for(const [b,e,goed,fout] of [['2026-03-01','2026-12-31','Energiebelasting, na saldering<','correctie thuisbatterij<'],['2027-01-01','2027-01-31','Energiebelasting, na correctie thuisbatterij<','na saldering'],['2026-12-01','2027-01-31','Energiebelasting, na saldering en correctie thuisbatterij<','na saldering<']]){
+ const h=nette(c.beOvPaneelHtml(v,sRuim,ctx({begin:b,eind:e})));assert(h.includes(goed),b+': '+goed);assert(!h.includes('Energiebelasting, '+fout)&&!h.includes('Energiebelasting, na '+fout),b+': niet '+fout);}
 for(const stuk of ['<h2 id="za-kop" tabindex="-1">Met of zonder accu <span class="za-beta">bèta</span></h2>','Bèta: de vergelijking is nieuw','10 van 31 dagen · t/m 10 mrt','id="za-instellen"','Met accu (Balans)','Zonder accu · vast contract','Zonder accu · dynamisch contract','<svg viewBox',
  'id="za-opbouw"','id="za-dagen"','id="za-kant"','id="za-uitleg"','id="za-csv"','Verlies in omvormer en accu (gemeten)','Per kWh verbruik in huis','Verschil door de accu','Energiebelasting, na saldering','Let op: een vast contract'])assert(paneel.includes(stuk),'paneel bevat: '+stuk);
 assert(!paneel.includes('id="za-haal"'),'niets op te halen: geen knop');assert(!paneel.includes('notice warning'),'geen waarschuwing');
@@ -625,6 +744,32 @@ const sAanbod=settings(null,{tarief:0.3140,tariefJaar:'2027',feed:{'2026':0.0858
 paneel=nette(c.beOvPaneelHtml(vergelijk(sAanbod,'2026-03-01','2026-03-31',cache,prijzen),sAanbod,ctx()));
 assert(paneel.includes('2026: afnemen € 0,3183 per kWh, terugleveren levert per saldo € 0,1953 op (gesaldeerd, min terugleverkosten)'));assert(paneel.includes('krijg je de opslag erbij'));assert(paneel.includes('€ 0,0182 opslag per kWh'));assert(paneel.includes('Terugleverkosten</th>'));
 paneel=nette(c.beOvPaneelHtml(vergelijk(sAanbod,'2026-03-01','2026-03-31',cache,prijzen),sAanbod,ctx({begin:'2026-12-01',eind:'2027-01-31'})));assert(paneel.includes('2027: afnemen € 0,3140 per kWh, terugleveren levert per saldo € 0,0405 op (vergoeding min terugleverkosten, zonder saldering)'));
+// 7.9: met de ACM-mediaan noemt de uitleg elk contractjaar in de periode met zijn maand, en het omslagpunt als verschil.
+{
+ const oudStart=c.cfg.start;c.cfg.start=new Date('2025-03-05T00:00:00');
+ const sAcm=settings({rates:{'2025':0.10154,'2026':EB,'2027':EB27}},Object.assign({},juist,{vastBron:'acm'})),vAcm=vergelijk(sAcm,'2026-03-01','2026-03-31',cache,prijzen);
+ paneel=nette(c.beOvPaneelHtml(vAcm,sAcm,ctx()));
+ assert(paneel.includes('contractjaar vanaf '+c.beOvDagTekst('2025-03-05')+' 2025: ACM-mediaan 1 jaar vast van maart 2025, € 0,270 incl. energiebelasting 2025 en btw = € '+c.beOvGetal(0.27-0.10154*1.21,4)+' levering'),'eerste contractjaar');
+ assert(paneel.includes('contractjaar vanaf '+c.beOvDagTekst('2026-03-05')+' 2026: ACM-mediaan 1 jaar vast van maart 2026, € 0,239 incl. energiebelasting 2026 en btw'),'tweede contractjaar');
+ assert(!paneel.includes('stand december 2026'));assert(paneel.includes('het vaste tarief is een mediaan van het aanbod'));
+ // 7.9: onder de tegels staat waar elk bedrag op rust: welk vast contract, en hoe "zonder accu" is bepaald.
+ assert(paneel.includes('<small class="za-tegel-uitleg" style="display:block;margin-top:4px;opacity:.75">1 jaar vast, afgesloten '+c.beOvDagTekst('2025-03-05')+' 2025 voor € 0,270 en '+c.beOvDagTekst('2026-03-05')+' 2026 voor € 0,239</small>'),'vast contract onder de tegel');
+ assert(paneel.includes('wat je betaalde; de verliezen van omvormer en accu zitten erin')&&paneel.includes('day-ahead-prijs per kwartier + € '),'de andere tegels');
+ assert(paneel.includes(vAcm.meting==='omvormer'?'zoals de omvormer ze meet. Stilstandsverbruik en rendement van de accu spelen daarin geen rol.':'min het verlies volgens je verliesmodel ('),'hoe zonder accu is bepaald');
+ assert.equal(c.beOvVastKort(settings(null,{vastBron:'eigen',tarief:0.19,tariefJaar:'kaal'}),'2026-03-01','2026-03-31'),'eigen tarief € 0,1900 kaal');
+ assert.equal(c.beOvVastKort(settings(null,{vastBron:'eigen',tarief:0.314,tariefJaar:'2027'}),'2026-03-01','2026-03-31'),'eigen tarief € 0,3140');
+ assert.equal(c.beOvVastKort(settings({rates:{'2025':0.10154,'2026':EB}},{vastBron:'acm2'}),'2026-03-01','2026-03-31'),'2 jaar of langer vast, afgesloten '+c.beOvDagTekst('2025-03-05')+' 2025 voor € 0,270');
+ assert.equal(c.beOvVastKort(null,'2026-03-01','2026-03-31'),'');
+ assert(c.beOvVastKort(sAcm,'2027-03-10','2027-03-10').includes('(mediaan van december 2026)'),'buiten de tabel staat de maand erbij');
+ assert(vAcm.breakEvenPlus!==null&&Math.abs(vAcm.breakEvenPlus)<0.5,'omslagpunt aanwezig: '+vAcm.breakEvenPlus);assert(paneel.includes(' de ACM-mediaan ligt, kost een vast contract zonder accu evenveel als met accu.'));
+ assert(!paneel.includes('Het tarief waarmee nu is gerekend'));assert(paneel.includes('niet van de ACM'),'de terugleverbedragen komen niet van de ACM');
+ // Een omslagpunt dat op een tarief onder de € 0,05 uitkomt, wordt niet getoond.
+ assert(!nette(c.beOvPaneelHtml(Object.assign({},vAcm,{breakEvenPlus:-0.20}),sAcm,ctx())).includes('de ACM-mediaan ligt'),'0,239 − 0,20 kan niet');
+ assert(nette(c.beOvPaneelHtml(Object.assign({},vAcm,{breakEvenPlus:-0.10}),sAcm,ctx())).includes('€ 0,100 per kWh onder de ACM-mediaan'));
+ // Na de tabel: de nieuwste bekende maand, en dat staat erbij.
+ paneel=nette(c.beOvPaneelHtml(vAcm,sAcm,ctx({begin:'2027-03-01',eind:'2027-03-31'})));assert(paneel.includes('ACM-mediaan 1 jaar vast van december 2026 (nieuwste bekende maand; die van maart 2027 volgt in een volgende versie)'));
+ c.cfg.start=oudStart;
+}
 // Open delen blijven open; ophalen kan, loopt, of is klaar; de statustekst wordt veilig weergegeven.
 paneel=nette(c.beOvPaneelHtml(v,sRuim,ctx({delen:{'za-dagen':true},open:3})));assert(paneel.includes('<details id="za-dagen" style="margin-top:12px" open>'));assert(paneel.includes('<details id="za-opbouw" style="margin-top:12px">'));assert(paneel.includes('id="za-haal">Kwartierdata ophalen · 3 dagen</button>'));
 paneel=nette(c.beOvPaneelHtml(v,sRuim,ctx({open:1})));assert(paneel.includes('Kwartierdata ophalen · 1 dag</button>'));
@@ -691,9 +836,63 @@ for(const [veld,goed2,fout2] of [['za-tarief','2','2,01'],['za-pv','50','49,9'],
  assert(c.beOvDialoogLees(Object.assign({},ingevuld,{[veld]:goed2})).compare,veld+' = '+goed2+' mag');assert.equal(c.beOvDialoogLees(Object.assign({},ingevuld,{[veld]:fout2})).compare,null,veld+' = '+fout2+' mag niet');}
 gelezen=c.beOvDialoogLees(Object.assign({},ingevuld,{feed:{'2026':'-0,1'}}));assert.equal(gelezen.compare,null);assert(gelezen.fouten['za-jaren']);
 gelezen=c.beOvDialoogLees(Object.assign({},ingevuld,{feedCost:{'2027':'drie'}}));assert.equal(gelezen.compare,null);assert(gelezen.fouten['za-jaren']);
+// 7.9: de keuze voor de ACM-mediaan; een fout eigen tarief houdt dan niets tegen (het veld staat uit).
+gelezen=c.beOvDialoogLees(Object.assign({},ingevuld,{'za-vastbron':'acm','za-tarief':'abc'}));assert.deepEqual(plat(gelezen.fouten),{});assert.equal(gelezen.compare.vastBron,'acm');assert.equal(gelezen.compare.tarief,0.314);
+gelezen=c.beOvDialoogLees(Object.assign({},ingevuld,{'za-vastbron':'acm','za-tarief':'0,29'}));assert.equal(gelezen.compare.tarief,0.29,'een goed eigen tarief blijft bewaard');
+gelezen=c.beOvDialoogLees(Object.assign({},ingevuld,{'za-vastbron':'eigen','za-tarief':'abc'}));assert.equal(gelezen.compare,null);assert(gelezen.fouten['za-tarief']);
+gelezen=c.beOvDialoogLees(Object.assign({},ingevuld,{'za-vastbron':'eigen'}));assert.equal(gelezen.compare.vastBron,'eigen');
+gelezen=c.beOvDialoogLees(Object.assign({},ingevuld,{'za-vastbron':'acm2','za-tarief':'abc'}));assert.deepEqual(plat(gelezen.fouten),{});assert.equal(gelezen.compare.vastBron,'acm2');
+assert(nette(c.beOvDialoogHtml(Object.assign({},stDlg,{compare:Object.assign({},stDlg.compare,{vastBron:'acm2'})}),2026)).includes('<option value="acm2" selected>Mediaan 2 jaar of langer vast bij de start van mijn contract (ACM)</option>'));
+assert(nette(c.beOvDialoogHtml(stDlg,2026)).includes('<option value="acm" selected>Mediaan 1 jaar vast bij de start van mijn contractjaar (ACM)</option>'));
+assert(nette(c.beOvDialoogHtml(Object.assign({},stDlg,{compare:Object.assign({},stDlg.compare,{vastBron:'eigen'})}),2026)).includes('<option value="eigen" selected>Mijn eigen tarief</option>'));
 gelezen=c.beOvDialoogLees(Object.assign({},ingevuld,{feed:undefined,feedCost:undefined}));assert.deepEqual(plat(gelezen.compare.feed),{'2026':0.0858,'2027':0.0858},'zonder tabel: de standaard');
+// 7.9: de correctie thuisbatterij en de accu voor het beste plan in het venster: het vinkje za-corr (corr) en de velden
+// za-corrfactor, za-accukwh, za-accukw en za-accumin.
+// Het venster toont wat bewaard is; de standaard is aan, factor 1,1, capaciteit en vermogen leeg, laagste lading 5%.
+function veldDlg(id,waarde){return 'id="'+id+'" type="text" inputmode="decimal" autocomplete="off" aria-describedby="'+id+'-fout" value="'+waarde+'"';}
+dlg=nette(c.beOvDialoogHtml(stDlg,2026));
+for(const stuk of ['id="za-corr" type="checkbox" checked>',veldDlg('za-corrfactor','1,1'),veldDlg('za-accukwh',''),veldDlg('za-accukw',''),veldDlg('za-accumin','5')])assert(dlg.includes(stuk),'venster bevat: '+stuk);
+const stAccu=Object.assign({},stDlg,{compare:Object.assign({},stDlg.compare,{ebCorrectie:false,corrFactor:1.25,accuKwh:48.2,accuKw:12,accuMin:10})});
+dlg=nette(c.beOvDialoogHtml(stAccu,2026));
+for(const stuk of ['id="za-corr" type="checkbox">',veldDlg('za-corrfactor','1,25'),veldDlg('za-accukwh','48,2'),veldDlg('za-accukw','12'),veldDlg('za-accumin','10')])assert(dlg.includes(stuk),'venster bevat: '+stuk);
+// Lezen. Het vinkje uit zet de correctie uit; een aanroep zonder het vinkje (zoals vóór 7.9) laat haar aan.
+const metAccu=Object.assign({},ingevuld,{corr:true,'za-corrfactor':'1,1','za-accukwh':'','za-accukw':'','za-accumin':'5'});
+gelezen=c.beOvDialoogLees(metAccu);assert.deepEqual(plat(gelezen.fouten),{});
+assert.equal(gelezen.compare.ebCorrectie,true);assert.equal(gelezen.compare.corrFactor,1.1);assert.equal(gelezen.compare.accuMin,5);
+assert.equal('accuKwh' in gelezen.compare,false,'lege capaciteit: niet bewaard, het beste plan kiest zelf');assert.equal('accuKw' in gelezen.compare,false,'leeg vermogen: niet bewaard');
+assert.equal(c.beOvDialoogLees(Object.assign({},metAccu,{corr:false})).compare.ebCorrectie,false,'vinkje uit: correctie uit');
+assert.equal(c.beOvDialoogLees(ingevuld).compare.ebCorrectie,true,'zonder vinkje in de aanroep: aan');assert.equal(c.beOvDialoogLees(ingevuld).compare.corrFactor,1.1,'zonder veld: de standaard');assert.equal(c.beOvDialoogLees(ingevuld).compare.accuMin,5);
+// Ingevulde waarden, met komma of punt.
+gelezen=c.beOvDialoogLees(Object.assign({},metAccu,{corr:false,'za-corrfactor':'1,25','za-accukwh':'48,2','za-accukw':'12.5','za-accumin':'10'}));assert.deepEqual(plat(gelezen.fouten),{});
+assert.equal(gelezen.compare.ebCorrectie,false);assert.equal(gelezen.compare.corrFactor,1.25);assert.equal(gelezen.compare.accuKwh,48.2);assert.equal(gelezen.compare.accuKw,12.5);assert.equal(gelezen.compare.accuMin,10);
+// Een eerder bewaarde capaciteit verdwijnt als het veld wordt leeggemaakt: lezen begint niet bij de oude instellingen.
+assert.equal(c.beOvDialoogLees(Object.assign({},metAccu,{'za-accukwh':'  '})).compare.accuKwh,undefined);
+// Grenzen: factor 1 tot 2, capaciteit 0,5 tot 1000 kWh, vermogen 0,1 tot 100 kW, laagste lading 0 tot 50%. Buiten de
+// grens of geen getal: een fout bij dat veld en geen instellingen. Alleen capaciteit en vermogen mogen leeg zijn.
+for(const [veld,naam,goed2,fout2] of [['za-corrfactor','corrFactor','1','0,99'],['za-corrfactor','corrFactor','2','2,01'],['za-corrfactor','corrFactor','1.5',''],['za-corrfactor','corrFactor','1,05','abc'],
+ ['za-accukwh','accuKwh','0,5','0,49'],['za-accukwh','accuKwh','1000','1000,5'],['za-accukwh','accuKwh','13,5','-5'],['za-accukwh','accuKwh','48.2','veel'],
+ ['za-accukw','accuKw','0,1','0,09'],['za-accukw','accuKw','100','100,1'],['za-accukw','accuKw','12','0'],
+ ['za-accumin','accuMin','0','-1'],['za-accumin','accuMin','50','50,1'],['za-accumin','accuMin','12,5',''],['za-accumin','accuMin','20','x']]){
+ gelezen=c.beOvDialoogLees(Object.assign({},metAccu,{[veld]:goed2}));assert.deepEqual(plat(gelezen.fouten),{},veld+' = '+goed2+' mag');assert.equal(gelezen.compare[naam],Number(goed2.replace(',','.')),veld+' = '+goed2+' wordt bewaard');
+ gelezen=c.beOvDialoogLees(Object.assign({},metAccu,{[veld]:fout2}));assert.equal(gelezen.compare,null,veld+' = "'+fout2+'" mag niet');assert.deepEqual(Object.keys(gelezen.fouten),[veld],'de fout staat bij '+veld);
+}
+// Heen en terug uit het venster zelf: de waarden die het venster toont, leveren bij lezen dezelfde instellingen op.
+function uitVenster(html){
+ const w={feed:{},feedCost:{},corr:html.includes('id="za-corr" type="checkbox" checked>'),vandaag:html.includes('id="za-vandaag" type="checkbox" checked>')};
+ for(const m of html.matchAll(/<input id="(za-[a-z]+)" type="text"[^>]*? value="([^"]*)">/g))w[m[1]]=m[2];
+ for(const m of html.matchAll(/<select id="(za-[a-z]+)">(.*?)<\/select>/g))w[m[1]]=m[2].match(/<option value="([^"]*)" selected>/)[1];
+ for(const m of html.matchAll(/data-za-(feed|cost)="(\d{4})"[^>]*? value="([^"]*)">/g))w[m[1]==='feed'?'feed':'feedCost'][m[2]]=m[3];
+ return w;
+}
+for(const st of [stDlg,stAccu]){
+ const w=uitVenster(nette(c.beOvDialoogHtml(st,2026)));
+ for(const id of ['za-vastbron','za-tarief','za-tariefjaar','za-day','za-dynfee','za-dynterug','za-dynday','za-dynuur','za-meting','za-verlies','za-pv','za-idle','za-rte','za-corrfactor','za-accukwh','za-accukw','za-accumin'])assert.equal(typeof w[id],'string','het venster heeft het veld '+id);
+ assert.deepEqual(Object.keys(w.feed),['2026','2027']);assert.deepEqual(Object.keys(w.feedCost),['2026','2027']);
+ gelezen=c.beOvDialoogLees(w);assert.deepEqual(plat(gelezen.fouten),{});assert.deepEqual(plat(gelezen.compare),plat(st.compare),'venster heen en terug');
+}
 // De regels onder de velden.
-let regels=c.beOvDialoogTekst(stDlg,null,['2026','2027']);for(const k of Object.keys(regels))regels[k]=nette(regels[k]);
+const stDlgEigen=Object.assign({},stDlg,{compare:Object.assign({},stDlg.compare,{vastBron:'eigen'})});
+let regels=c.beOvDialoogTekst(stDlgEigen,null,['2026','2027']);for(const k of Object.keys(regels))regels[k]=nette(regels[k]);
 assert.equal(regels.tarief,'= € 0,2075 levering + energiebelasting 2027. Per kWh op het vaste contract, 2026: afnemen € 0,3183, terugleveren € 0,1953 · 2027: afnemen € 0,3140, terugleveren € 0,0405.');
 assert(regels.wijze.startsWith('We nemen wat er van het net kwam, halen de accu eraf en trekken het verlies uit je verliesmodel af; je gemeten verbruik bepaalt alleen de verdeling over de dag.'));
 assert.equal(regels.controle,'75 W is 1,8 kWh per dag; van 10 kWh laden komt 8,5 kWh terug.');assert.equal(regels.voorbeeld,'');
@@ -701,6 +900,23 @@ regels=c.beOvDialoogTekst(sRuim,vMeting,['2026','2031']);for(const k of Object.k
 assert(regels.tarief.endsWith('2031: energiebelasting onbekend.'));assert(regels.tarief.startsWith('Per kWh op het vaste contract'),'kaal: geen omrekening');assert(regels.wijze.startsWith('We nemen je gemeten verbruik min je zonne-opwek'));
 assert.equal(regels.controle,'150 W is 3,6 kWh per dag; van 10 kWh laden komt 8,5 kWh terug. Ter controle: je omvormer meet over 10 dagen '+c.beOvGetal(vMeting.verliesPerDag,1)+' kWh verlies per dag, dit model geeft '+c.beOvGetal(vMeting.verliesModelPerDag,1)+' kWh per dag.');
 assert(regels.voorbeeld.startsWith('Met deze instellingen over 10 dagen: met accu € '));assert(regels.voorbeeld.includes(' · zonder accu vast € '));assert(regels.voorbeeld.includes(' · dynamisch € '));
+// 7.9: met de ACM-mediaan noemt de regel het contractjaar van vandaag en de maand van de mediaan.
+{
+ // De regel per jaar volgt de contractjaren: tot de jaardag het tarief van dit contractjaar, daarna dat van het volgende.
+ const vandaag=c.iso(new Date()),ditJaar=vandaag.slice(0,4),volgend=String(+ditJaar+1),oudStart=c.cfg.start;
+ const stA=Object.assign({},stDlg,{rates:{'2025':0.10154,'2026':EB,'2027':EB27,[ditJaar]:EB27,[volgend]:EB27}});
+ // De jaardag ligt halverwege volgend jaar: dat jaar raakt twee contractjaren.
+ c.cfg.start=new Date((+ditJaar-1)+'-07-01T00:00:00');
+ regels=c.beOvDialoogTekst(stA,null,[ditJaar,volgend]);const tekst=nette(regels.tarief);
+ assert.match(tekst,/^Nu: contractjaar vanaf .+ 20\d\d: ACM-mediaan 1 jaar vast van [a-z]+ 20\d\d.*, € 0,\d{3} incl\. energiebelasting 20\d\d en btw = € 0,\d{4} levering\. Per kWh op het vaste contract, /);
+ const nu=c.beOvContract(vandaag),straks=c.beOvContract(c.beOvAdd(nu.end,1));
+ for(const [begin,jaar] of [[nu.begin,nu.end.slice(0,4)],[straks.begin,straks.begin.slice(0,4)]]){
+  const t=c.beOvCmpTarief(stA,jaar,begin);if(jaar<=volgend)assert(tekst.includes('afnemen € '+c.beOvGetal(t.vastAf,4)),'contractjaar vanaf '+begin+' in '+jaar+': '+tekst);
+ }
+ assert(tekst.includes(c.beOvDagTekst(straks.begin)+' t/m '),'het volgende contractjaar begint op de jaardag: '+tekst);
+ assert(tekst.split(volgend+': afnemen').length>=3,'volgend jaar staat er twee keer in, één keer per contractjaar: '+tekst);
+ c.cfg.start=oudStart;
+}
 regels=c.beOvDialoogTekst(settings(null,{tarief:0.3,tariefJaar:'2031'}),null,['2026']);assert.equal(regels.tarief,'De energiebelasting van 2031 ontbreekt bij de jaartarieven; kies een ander jaar of vul het jaartarief in.');
 assert(c.beOvDialoogTekst(sRuimNet,vRuimNet,['2026']).wijze.includes('alleen per uur'));
 regels=c.beOvDialoogTekst(sRuim,vergelijk(sRuim,'2026-03-01','2026-03-01',cache,prijzen),['2026']);assert(regels.voorbeeld.startsWith('Met deze instellingen over 1 dag: '));assert(regels.controle.includes('over 1 dag '));
@@ -757,6 +973,11 @@ for(const vorm of [null,standDuur,Object.assign({},standDuur,{stand:null})]){con
 // "Vandaag tot nu toe" in Financieel: de volledige opbouw en de uitleg bij de dagstand.
 const standVol=Object.assign({},standDuur,{stand:Object.assign({prijs:0.385},standDuur.stand)});
 let vd=nette(c.beOvVandaagHtml({res:resDag,dagstand:standVol,aan:true},true));
+// Zit er een correctie thuisbatterij in wat je met accu betaalde (vanaf 2027), dan staat die erbij: anders is de regel niet
+// na te rekenen (review 22-12-2026). Zonder correctie niets.
+assert(!vd.includes('correctie thuisbatterij</th>'));
+{const metCorr=nette(c.beOvVandaagHtml({res:resDag,dagstand:Object.assign({},standVol,{stand:Object.assign({},standVol.stand,{corrEur:1.76})}),aan:true},true));
+ assert(metCorr.includes('Met accu betaald · 40,4 kWh afname, 0,8 kWh teruglevering · na € 1,76 correctie thuisbatterij</th>'),metCorr.slice(metCorr.indexOf('Met accu betaald'),metCorr.indexOf('Met accu betaald')+160));}
 for(const stuk of ['<details id="za-vandaag" style="margin-top:12px" open><summary>Vandaag tot nu toe · tot 22:54</summary>','Met accu betaald · 40,4 kWh afname, 0,8 kWh teruglevering</th><td>€ 15,38</td>',
  'Accu voller dan om middernacht · ≈ 2,0 kWh × € 0,385 (kostprijs laden vandaag)</th><td>− € 0,77</td>','<tr class="known-row"><th scope="row">Kosten van vandaag met accu</th><td>€ 14,61</td>','Zonder accu, vast contract · 32,8 kWh afname · € 0,318 per kWh</th><td>€ 10,44</td>',
  'Zonder accu, dynamisch contract</th><td>€ 12,46</td>','Met accu ten opzichte van vast</th><td><span class="negative">€ 4,17 duurder</span></td>','Met accu ten opzichte van dynamisch</th><td><span class="negative">€ 2,15 duurder</span></td>',
@@ -764,6 +985,29 @@ for(const stuk of ['<details id="za-vandaag" style="margin-top:12px" open><summa
 assert(!vd.includes('Geplande inkoop'),'zonder geplande kwartieren geen tweede tabel');assert(!/NaN|undefined|Infinity/.test(vd));
 assert(nette(c.beOvVandaagHtml({res:resDag,dagstand:standVol,aan:true},false)).includes('<details id="za-vandaag" style="margin-top:12px"><summary>'),'dichtgeklapt blijft dicht');
 assert.equal(c.beOvVandaagHtml(null,true),'');assert.equal(c.beOvVandaagHtml({res:resDag,dagstand:null,aan:true},true),'');
+// 7.9: met de instellingen erbij noemt de tabel het vaste contract en de uitleg het verliesmodel.
+{
+ const metAcm=nette(c.beOvVandaagHtml({res:resDag,dagstand:standVol,aan:true},true,settings({rates:{'2025':0.10154,'2026':EB,'2027':EB27}},{vastBron:'acm'})));
+ assert(/Zonder accu, vast contract \(1 jaar vast, afgesloten \d+ \w+ 20\d\d voor € 0,\d{3}( \(mediaan van \w+ 20\d\d\))?\) · /.test(metAcm),'het contract in de tabel: '+(metAcm.match(/Zonder accu, vast contract[^<]{0,120}/)||[''])[0]);
+ // Beide looptijden in de tabel, eerst 1 jaar en dan 2 jaar, elk met zijn eigen verschil.
+ const i1=metAcm.indexOf('Zonder accu, vast contract (1 jaar vast, afgesloten'),i2=metAcm.indexOf('Zonder accu, vast contract (2 jaar of langer vast, afgesloten');
+ assert(i1>0&&i2>i1,'twee regels vast, 1 jaar eerst');assert(metAcm.indexOf('Met accu ten opzichte van 1 jaar vast')>i2&&metAcm.indexOf('Met accu ten opzichte van 2 jaar vast')>metAcm.indexOf('Met accu ten opzichte van 1 jaar vast'));
+ assert(!metAcm.includes('Met accu ten opzichte van vast<'));
+ {
+  const st2=settings({rates:{'2025':0.10154,'2026':EB,'2027':EB27}},{vastBron:'acm2'}),vandaag=c.beOvDatum.format(new Date(standVol.tot)),t2=c.beOvCmpTarief(st2,standVol.jaar,vandaag);
+  const vast2=standVol.za.imp*t2.vastAf-standVol.za.exp*t2.vastTerug;
+  assert(metAcm.slice(i2,i2+260).includes('</th><td>'+nette(c.beOvKostenTekst(vast2))+'</td>'),'2 jaar vast: dezelfde kWh tegen dat tarief: '+metAcm.slice(i2,i2+260));
+  // Is 2 jaar de keuze, dan staat de tabel in dezelfde volgorde en is 1 jaar de tweede berekening.
+  const om=nette(c.beOvVandaagHtml({res:resDag,dagstand:standVol,aan:true},true,st2));
+  assert(om.indexOf('(1 jaar vast, afgesloten')>0&&om.indexOf('(2 jaar of langer vast, afgesloten')>om.indexOf('(1 jaar vast, afgesloten'));
+ }
+ const metEigen=nette(c.beOvVandaagHtml({res:resDag,dagstand:standVol,aan:true},true,settings()));
+ assert(metEigen.includes('Met accu ten opzichte van vast<')&&!metEigen.includes('2 jaar'),'eigen tarief: één regel');
+ assert(metEigen.includes('Zonder accu, vast contract (eigen tarief € 0,1900 kaal) · '));
+ const viaNet=nette(c.beOvVandaagHtml({res:resDag,aan:true,dagstand:Object.assign({},standVol,{za:Object.assign({},standVol.za,{meting:'model'})})},true,settings(null,{idleW:150,rte:85})));
+ assert(viaNet.includes('Zonder accu is geschat uit netmeter − accu − verlies volgens je verliesmodel (150 W stilstand, 85% rendement).'));
+ if(standVol.za.meting==='omvormer')assert(metEigen.includes('zoals de omvormer ze meet; stilstand en rendement van de accu spelen daarin geen rol.'));
+}
 // Accu leger, 2027, panelen buiten de omvormer, metingen ontbreken.
 vd=nette(c.beOvVandaagHtml({res:resDag,aan:false,dagstand:Object.assign({},standDuur,{za:Object.assign({},standDuur.za,{exp:1.24,deel:true,meting:'net'}),jaar:'2027',stand:Object.assign({},standDuur.stand,{prijs:0.385,voorraad:-1.5,voorraadEur:-0.58,verschilVast:-0.31,verschilDyn:0.04})})},true));
 for(const stuk of ['Accu leger dan om middernacht · ≈ 1,5 kWh × € 0,385 (kostprijs laden vandaag)</th><td>+ € 0,58</td>','daarom de prijs van vandaag.','32,8 kWh afname, 1,2 kWh teruglevering','<span class="positive">€ 0,31 goedkoper</span>','De accu is nu leger dan om middernacht.',
@@ -914,6 +1158,8 @@ c.actueelDagEnergie={scope:'demo:2026-03-01',dag:'2026-03-01',start:m0,tot:heleD
 c.actueelRijen=Array.from({length:96},(_,q)=>({start:m0+q*900000,end:m0+(q+1)*900000,ki:q<8?0.05:0.15,ke:0.03}));
 let stand=dagstandVan(resDag);
 assert.equal(dagstandVan(resDag,m0+3600000),null,'met accu vanaf een ander moment (browserklok in een andere tijdzone): geen dagstand');
+// 7.9: dagtotalen uit bewaarde metingen die al lang ophouden, geven nog geen oordeel; een vers antwoord wel.
+c.actueelDagEnergie.bewaard=true;assert.equal(dagstandVan(resDag),null,'bewaarde metingen van maanden oud: geen dagstand');delete c.actueelDagEnergie.bewaard;
 assert.equal(stand.jaar,'2026');assert.equal(stand.tot,heleDag);tot(stand.za.imp,8.8,'zonder accu uit de ruwe metingen',0.01);tot(stand.za.dyn,vDag.dyn.stroom,'kwartierprijzen uit de prijshistorie',0.01);
 tot(stand.stand.betaald,11.37+40.4*EBB-0.38-0.8*EBB,'met accu, all-in volgens de regels van het jaar');
 // De kostprijs van de voorraad komt uit de kwartieren waarin geladen is: 8 kWh uit het net tegen € 0,05 kaal, 2,4 kWh uit de panelen tegen € 0,03.
@@ -989,6 +1235,81 @@ module.exports=(async()=>{
  for(const anders of [goedeVraag.replace('20-11-2026','2026-11-20'),goedeVraag+'&extra=1',goedeVraag.replace('/v1/prices','/v1/other'),goedeVraag.replace('INTERVAL_QUARTER','INTERVAL_HOUR'),goedeVraag.replace('public.api.energyzero.nl','public.api.energyzero.nl.example.org')])stuur(anders);
  stuur(goedeVraag,'https://example.org/');
  assert.equal(opgehaald.length,1,'andere vraagvormen en andere afzenders worden geweigerd');
+ // 7.9: correctie thuisbatterij vanaf 2027 in beOvCalculate, per kalendermaand (TNO-memo van 7-12-2026).
+ {
+  const s27=settings(),r27=[dag('2027-01-10',20,15,{laden:18,ontladen:16}),dag('2027-01-11',10,0),dag('2027-02-01',4,6,{laden:5,ontladen:5}),dag('2026-12-31',20,15,{laden:18,ontladen:16})];
+  const vind=(lijst,k)=>lijst.find(x=>x.key===k);
+  // Zonder kwartierdata geschat uit de dagtotalen: laden min(20, 18) = 18, ontladen min(15, 16) = 15; januari min(1,1 × 15; 18) = 16,5.
+  let uit=c.beOvCalculate(r27,s27),a=vind(uit,'2027-01-10');
+  tot(a.corrKwh,16.5,'correctie januari');assert.equal(a.corrBron,'dag');tot(vind(uit,'2027-01-11').corrKwh,0,'dag zonder laden');
+  tot(vind(uit,'2027-02-01').corrKwh,Math.min(1.1*5,4),'februari is een eigen periode');assert.equal(vind(uit,'2026-12-31').corrKwh,0,'2026: saldering');
+  tot(a.taxable,20-16.5,'belast na correctie');tot(a.ebCreditEx,16.5*EB27,'EB terug');tot(a.ebShown,(20-16.5)*EB27*1.21,'EB op de nota');
+  tot(c.beOvTotal(uit.filter(x=>x.key>='2027')).corrKwh,16.5+4,'totaal');
+  // Met kwartierdata: per kwartier de minima. Laden 5 + 0 + 0 + 10 = 15, ontladen 0 + 8 + 2 + 0 = 10: min(11; 15) = 11.
+  const leeg=n=>Array(n).fill(0),rij=v=>v.concat(leeg(92));
+  const kw={'2027-01-10':{t:0,l:null,s:leeg(96),w:leeg(24),c:leeg(24),k:leeg(24),d:leeg(24),gi:rij([5000,0,5000,10000]),ge:rij([0,8000,7000,0]),bc:rij([5000,0,0,13000]),bd:rij([0,9000,2000,0])}};
+  uit=c.beOvCalculate(r27,s27,kw);a=vind(uit,'2027-01-10');tot(a.corrKwh,11,'per kwartier');assert.equal(a.corrBron,'kwartier');
+  // Een voorlopige dag heeft geen accutellers (laden en ontladen 0, geen accuBekend): onbekend, niet "niets geladen".
+  uit=c.beOvCalculate([dag('2027-01-12',40,30,{voorlopig:true,accuBekend:undefined}),dag('2027-01-10',20,15,{laden:18,ontladen:16})],s27);
+  assert.equal(vind(uit,'2027-01-12').corrBron,'onbekend');tot(vind(uit,'2027-01-12').corrKwh,0,'volgt later');tot(vind(uit,'2027-01-10').corrKwh,16.5,'de andere dag verandert niet');
+  // De prognose rekent verstreken dagen met dezelfde kwartierdata als de bekende stand.
+  {
+   vm.runInContext(between('  function beOvForecast(','  function beOvApplyMonthResult('),c);
+   const dagen=[];for(let t=Date.UTC(2027,0,1);t<Date.UTC(2027,1,1);t+=86400000)dagen.push(dag(new Date(t).toISOString().slice(0,10),20,15,{laden:18,ontladen:16}));
+   const kwart=Object.fromEntries(dagen.map(x=>[x.key,Object.assign({},kw['2027-01-10'])])),bekend=c.beOvCalculate(dagen,s27,kwart),pr=c.beOvForecast(dagen,{a:'2027-01-01',b:'2027-02-10'},s27,'2027-02-01',[],kwart);
+   assert(pr.rows,'prognose: '+pr.reason);const jan=pr.rows.filter(x=>x.key<'2027-02-01');assert.equal(jan.length,31);
+   tot(c.beOvTotal(jan).corrKwh,c.beOvTotal(bekend).corrKwh,'zelfde correctie');tot(c.beOvTotal(jan).result,c.beOvTotal(bekend).result,'zelfde resultaat');tot(c.beOvTotal(jan).corrKwh,31*11,'per kwartier gemeten');
+  }
+  // Uitgezet, of een prognosedag: geen correctie.
+  uit=c.beOvCalculate(r27,settings({},{ebCorrectie:false}),kw);assert.equal(vind(uit,'2027-01-10').corrKwh,0);tot(vind(uit,'2027-01-10').ebCreditEx,0,'geen EB terug');
+  uit=c.beOvCalculate([dag('2027-01-10',20,15,{laden:18,ontladen:16,forecast:true})],s27);assert.equal(uit[0].corrKwh,0,'prognose');
+  // De ingestelde verliescorrectiefactor (compare.corrFactor). Uit de dagtotalen (laden 18, ontladen 15): 1,2 geeft
+  // min(18; 18) = 18 kWh, 1,05 geeft 15,75, 1 geeft 15 en 2 geeft min(30; 18) = 18. Een factor buiten 1 tot 2, of geen
+  // getal, rekent met 1,1: 16,5 kWh. Februari (laden 4, ontladen 5) blijft 4 kWh: nooit meer dan uit het net geladen.
+  for(const [factor,kwh] of [[1.2,18],[1.05,15.75],[1,15],[2,18],[0.9,16.5],[2.5,16.5],['1,2',16.5],[null,16.5]]){
+   uit=c.beOvCalculate(r27,settings({},{corrFactor:factor}));a=vind(uit,'2027-01-10');
+   tot(a.corrKwh,kwh,'factor '+factor,1e-9);tot(a.ebCreditEx,kwh*EB27,'EB terug bij factor '+factor,1e-9);tot(a.taxable,20-kwh,'belast bij factor '+factor,1e-9);tot(vind(uit,'2027-02-01').corrKwh,4,'februari bij factor '+factor,1e-9);
+  }
+  // Met kwartierdata (laden 15, ontladen 10): 1,2 geeft 12 kWh, 1,5 geeft min(15; 15) = 15 en 2 geeft min(20; 15) = 15.
+  for(const [factor,kwh] of [[1.2,12],[1.5,15],[2,15]])tot(vind(c.beOvCalculate(r27,settings({},{corrFactor:factor}),kw),'2027-01-10').corrKwh,kwh,'per kwartier, factor '+factor,1e-9);
+  // De grens van 10.000 kWh per contractjaar (daarboven een andere schijf: "Nog onbekend") telt de belaste afname, dus
+  // ná de correctie. Twee dagen met elk 6.000 kWh afname, 5.000 teruglevering, 5.500 geladen en 5.200 ontladen: uit het
+  // net geladen 2 × 5.500 = 11.000, naar het net ontladen 2 × 5.000 = 10.000, correctie min(1,1 × 10.000; 11.000) =
+  // 11.000 kWh. Belast 12.000 − 11.000 = 1.000 kWh: bekend. Zonder correctie 12.000 kWh: onbekend.
+  const groot=[dag('2027-04-10',6000,5000,{laden:5500,ontladen:5200}),dag('2027-04-11',6000,5000,{laden:5500,ontladen:5200})];
+  uit=c.beOvCalculate(groot,s27);
+  tot(c.beOvTotal(uit).corrKwh,11000,'correctie over april',1e-6);tot(c.beOvTotal(uit).taxable,1000,'belaste afname',1e-6);
+  uit.forEach(x=>tot(x.ebShown,500*EB27*1.21,'onder de grens na de correctie: '+x.key,1e-6));tot(c.beOvTotal(uit).ebShown,1000*EB27*1.21,'EB over 1.000 kWh',1e-6);
+  uit=c.beOvCalculate(groot,settings({},{ebCorrectie:false}));
+  uit.forEach(x=>assert.equal(x.ebShown,null,'zonder correctie boven de grens: '+x.key));assert.equal(c.beOvTotal(uit).ebShown,null);assert.equal(c.beOvTotal(uit).result,null);
+  // Precies op de grens blijft bekend: een derde dag met 9.000 kWh afname maakt 1.000 + 9.000 = 10.000 kWh belast.
+  // Een halve kWh meer en het hele contractjaar is onbekend, ook de dagen met correctie.
+  uit=c.beOvCalculate(groot.concat([dag('2027-05-01',9000,0)]),s27);tot(c.beOvTotal(uit).taxable,10000,'op de grens',1e-6);tot(c.beOvTotal(uit).ebShown,10000*EB27*1.21,'op de grens: bekend',1e-6);
+  uit=c.beOvCalculate(groot.concat([dag('2027-05-01',9000.5,0)]),s27);tot(c.beOvTotal(uit).taxable,10000.5,'net erboven',1e-6);uit.forEach(x=>assert.equal(x.ebShown,null,'boven de grens: '+x.key));
+  // Een contractjaar over de jaarwisseling (start 4-11-2026) telt beide delen samen. December 2026: 6.000 kWh afname en
+  // 1.000 kWh teruglevering van de panelen, gesaldeerd: 5.000 kWh belast. Januari 2027: 6.000 kWh afname, 5.000 terug,
+  // 5.500 geladen en 5.000 ontladen: correctie min(1,1 × 5.000; 5.500) = 5.500, dus 500 kWh belast. Samen 5.500 kWh:
+  // bekend, 5.000 kWh tegen de EB van 2026 en 500 kWh tegen die van 2027. Zonder correctie 5.000 + 6.000 = 11.000 kWh:
+  // onbekend, ook voor december.
+  {
+   const oudStart=c.cfg.start;c.cfg.start=new Date('2026-11-04T00:00:00');
+   const wissel=[dag('2026-12-01',6000,1000),dag('2027-01-10',6000,5000,{laden:5500,ontladen:5000})];
+   uit=c.beOvCalculate(wissel,s27);assert.equal(vind(uit,'2026-12-01').contract,'2026-11-04');assert.equal(vind(uit,'2027-01-10').contract,'2026-11-04');
+   tot(vind(uit,'2026-12-01').taxable,5000,'december: gesaldeerd',1e-6);tot(vind(uit,'2027-01-10').taxable,500,'januari: na de correctie',1e-6);
+   tot(vind(uit,'2026-12-01').ebShown,5000*EB*1.21,'december: EB 2026',1e-6);tot(vind(uit,'2027-01-10').ebShown,500*EB27*1.21,'januari: EB 2027',1e-6);
+   uit=c.beOvCalculate(wissel,settings({},{ebCorrectie:false}));
+   assert.equal(vind(uit,'2026-12-01').ebShown,null,'zonder correctie boven de grens: ook december');assert.equal(vind(uit,'2027-01-10').ebShown,null);
+   c.cfg.start=oudStart;
+  }
+  // De periode is de maand, niet de dag: op de ene dag laden uit het net, op de andere ontladen naar het net. Per dag
+  // gerekend zou er niets te corrigeren zijn; per maand min(1,1 × 10; 10) = 10 kWh, verdeeld naar het laden.
+  uit=c.beOvCalculate([dag('2027-03-05',12,0,{laden:10,ontladen:0}),dag('2027-03-06',1,10,{laden:0,ontladen:10})],s27);
+  tot(vind(uit,'2027-03-05').corrKwh,10,'maand: laden op de ene dag, ontladen op de andere');tot(vind(uit,'2027-03-06').corrKwh,0,'verdeeld naar het laden');
+  // Wat Financieel van een dag nodig heeft: vóór 2027 de gewone kwartierdata, vanaf 2027 ook de vier reeksen.
+  const oud=Object.assign({},kw['2027-01-10']);delete oud.gi;delete oud.ge;delete oud.bc;delete oud.bd;
+  assert.equal(c.beOvKwartierKlaar('2026-12-31',oud),true,'een dag van voor 2027 uit een eerdere versie hoeft niet opnieuw');assert.equal(c.beOvKwartierKlaar('2027-01-01',oud),false);
+  assert.equal(c.beOvKwartierKlaar('2027-01-10',kw['2027-01-10']),true);assert.equal(c.beOvKwartierKlaar('2026-06-01',null),false);
+ }
  console.log('financial-zonder-accu: ok');
 })();
 if(require.main===module)module.exports.catch(e=>{console.error(e);process.exit(1);});

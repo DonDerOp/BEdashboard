@@ -12,7 +12,9 @@ const UUR = 3600000, MIN = 60000, T0 = Date.parse('2026-12-16T12:00:00Z');
 const PAD = 'https://dashboard.balansenergie.nl/customer/current-history/api/';
 
 // Een omgeving met eigen klok, timers, opslag en netwerk. opslag kan gedeeld worden: zo werkt een tweede tabblad.
-function opzet({ actueel = false, opslag = new Map(), klok = { nu: T0 }, idb = null, netGeladen = false } = {}) {
+// limiet: de bron gaf het afgelopen etmaal een 429, dus de grens van ongeveer drie per minuut geldt (7.9).
+function opzet({ actueel = false, opslag = new Map(), klok = { nu: T0 }, idb = null, netGeladen = false, limiet = false, gemist = false } = {}) {
+  if (limiet) opslag.set('be_hist_limiet_v1', String(klok.nu - UUR));
   const timers = [], net = [], luisteraars = {};
   const c = {
     URL, Response, Promise, Map, Set, JSON, Math, Number, Array, Object, Error, String,
@@ -26,6 +28,8 @@ function opzet({ actueel = false, opslag = new Map(), klok = { nu: T0 }, idb = n
     indexedDB: idb ? nepIDB(idb) : undefined,
     localStorage: { getItem: k => (opslag.has(k) ? opslag.get(k) : null), setItem: (k, v) => opslag.set(k, String(v)) },
     isActueelPagina: () => actueel,
+    // gemist: Balans' pagina vroeg de historie al op voordat het script draaide.
+    performance: { now: () => 5000, getEntriesByType: () => (gemist ? [{ name: PAD + '?installation=test&sync=1', startTime: gemist }] : []) },
     // Het netwerk: elke aanvraag komt in net; antwoord() bepaalt wat de bron teruggeeft.
     beNativeFetch: (input) => {
       const u = new URL(typeof input === 'string' ? input : input.href);
@@ -210,14 +214,14 @@ const sync = async o => { const u = new URL(PAD + '?installation=test&sync=1'); 
   // 7. Hooguit drie per minuut. Wie het begin van zijn tijdvak nog helemaal mist (dringend), mag ook de derde
   // plek gebruiken: zonder die ene aanvraag blijven dagtotalen en dagresultaat leeg, en Balans' pagina wacht bij
   // een 429 zelf even.
-  o = opzet();
+  o = opzet({ limiet: true });
   await sync(o); await o.verder(5000); await sync(o); await o.verder(5000);
   a = await lees(await o.vraag(T0 - 25 * UUR, o.klok.nu));
   assert.equal(a.status, 200, 'twee aanvragen van Balans in de laatste minuut: de derde plek is voor ons');
   assert.equal(o.net.length, 3);
   // Zijn alle drie de plekken bezet, dan wacht de aanroeper; duurt dat langer dan 20 s, dan krijgt hij 429 met de
   // wachttijd en gaat er niets naar de bron.
-  o = opzet();
+  o = opzet({ limiet: true });
   for (let i = 0; i < 3; i++) { await sync(o); await o.verder(5000); }
   a = await lees(await o.vraag(T0 - 25 * UUR, o.klok.nu));
   assert.equal(a.status, 429); assert.equal(a.body.error, 'history_rate_limited');
@@ -242,7 +246,7 @@ const sync = async o => { const u = new URL(PAD + '?installation=test&sync=1'); 
   assert.equal(klaar, true); assert.equal(o.net.length, 5); assert.equal(o.net[4].start, T0 - 9 * UUR);
 
   // Wie alleen het eind wil verversen (het begin is er al), laat één plek per minuut vrij voor Balans.
-  o = opzet();
+  o = opzet({ limiet: true });
   await o.vraag(T0 - UUR, T0);
   await o.verder(80000); await sync(o); await o.verder(5000); await sync(o);   // Balans op 80 s en 85 s
   await o.verder(40000);   // 125 s: het eind is ouder dan 100 s, de eigen aanvraag van 0 s telt niet meer mee
@@ -254,7 +258,7 @@ const sync = async o => { const u = new URL(PAD + '?installation=test&sync=1'); 
   assert.equal(klaar, true); assert.equal(o.net.length, 4);
   assert.equal((await (await later).json()).beHistorie, 'geheugen');
   // Kan dat niet binnen 20 s, dan krijgt hij wat er is.
-  o = opzet();
+  o = opzet({ limiet: true });
   await o.vraag(T0 - UUR, T0);
   await o.verder(95000); await sync(o); await o.verder(5000); await sync(o);   // Balans op 95 s en 100 s
   await o.verder(5000);
@@ -263,7 +267,8 @@ const sync = async o => { const u = new URL(PAD + '?installation=test&sync=1'); 
 
   // 8. De teller geldt voor alle tabbladen samen (gedeelde localStorage), het geheugen niet.
   const gedeeld = new Map(), klok = { nu: T0 };
-  const tab1 = opzet({ opslag: gedeeld, klok }), tab2 = opzet({ opslag: gedeeld, klok });
+  // Zolang de grens geldt, liggen twee eigen aanvragen een halve minuut uit elkaar.
+  const tab1 = opzet({ opslag: gedeeld, klok, limiet: true }), tab2 = opzet({ opslag: gedeeld, klok, limiet: true });
   await tab1.vraag(T0 - UUR, T0);
   assert.equal(tab1.net.length, 1);
   a = await lees(await tab2.vraag(T0 - UUR, T0));
@@ -526,7 +531,7 @@ const sync = async o => { const u = new URL(PAD + '?installation=test&sync=1'); 
 
   // 19. Net na het laden gaat op Actueel Balans' eigen grafiek voor: de eigen aanvraag wacht op het eerste antwoord
   // van de pagina.
-  o = opzet({ actueel: true, netGeladen: true });
+  o = opzet({ actueel: true, netGeladen: true, limiet: true });
   later = o.vraag(T0 - 12 * UUR, T0); klaar = false;
   later.then(() => { klaar = true; });
   await o.verder(5000);
@@ -536,7 +541,7 @@ const sync = async o => { const u = new URL(PAD + '?installation=test&sync=1'); 
   await o.verder(1100);
   assert.equal(klaar, true); assert.equal(o.net.length, 2); assert.equal(o.net[0].sync, true); assert.equal(o.net[1].sync, false);
   // Komt dat antwoord niet (Balans krijgt zelf 429), dan gaat de eigen aanvraag twintig seconden na het laden.
-  o = opzet({ actueel: true, netGeladen: true });
+  o = opzet({ actueel: true, netGeladen: true, limiet: true });
   later = o.vraag(T0 - 12 * UUR, T0); klaar = false;
   later.then(() => { klaar = true; });
   await o.verder(19000);
@@ -547,6 +552,206 @@ const sync = async o => { const u = new URL(PAD + '?installation=test&sync=1'); 
   o = opzet({ netGeladen: true });
   await o.vraag(T0 - UUR, T0);
   assert.equal(o.net.length, 1);
+
+  // 21. Zonder grens (7.9; op 21-12-2026 gaf Balans geen 429 meer): geen voorrang voor Balans' grafiek en geen
+  // teller. Elke helft in een opzet waarin alleen dat ene de eigen aanvraag kan tegenhouden.
+  // a. Geen voorrang. Net na het laden op Actueel, en van Balans' pagina is nog geen antwoord gezien: onder de grens
+  // wacht de eigen aanvraag dan tot twintig seconden (zie 19), zonder grens gaat hij meteen. (Eerst gingen hier twee
+  // aanvragen van Balans aan vooraf; daarna wacht de eigen aanvraag ook onder de grens niet meer.)
+  o = opzet({ actueel: true, netGeladen: true });
+  later = o.vraag(T0 - 12 * UUR, T0); klaar = false;
+  later.then(() => { klaar = true; });
+  await o.rust();
+  assert.equal(klaar, true, 'niet twintig seconden wachten'); assert.equal(o.net.length, 1); assert.equal(o.net[0].sync, false);
+  assert.equal(o.net[0].start, T0 - 25 * UUR, 'op Actueel het hele venster');
+  // Tussen twee eigen aanvragen zit dan nog twee seconden (zie 28); onder de grens 30 s, ook over tabbladen heen (zie 8).
+  later = o.vraag(T0 - 25 * UUR, T0); await o.rust();
+  assert.equal(o.net.length, 1, 'het venster is al gedekt');
+  // b. Geen teller. Het begin is gedekt: de aanroeper wil alleen een verser eind en mag de derde plek van de minuut
+  // dus niet gebruiken (zie 7). Balans deed in de laatste minuut twee aanvragen; de vorige eigen aanvraag is ouder
+  // dan een minuut, dus de tussentijd speelt niet. Onder de grens gaat er dan niets uit en krijgt de aanroeper wat er
+  // is; zonder grens gaat de aanvraag meteen.
+  for (const grens of [true, false]) {
+    o = opzet({ limiet: grens });
+    await o.vraag(T0 - UUR, T0);
+    await o.verder(110000); await sync(o); await sync(o);
+    a = await lees(await o.vraag(T0 - UUR, o.klok.nu));
+    assert.equal(a.status, 200);
+    assert.equal(o.net.filter(x => !x.sync).length, grens ? 1 : 2, grens ? 'onder de grens houdt de teller de aanvraag tegen' : 'zonder grens telt de teller niet');
+    assert.equal(a.body.beHistorie, grens ? 'verouderd' : 'geheugen');
+    assert.equal(a.body.rows.at(-1).t, grens ? T0 : T0 + MIN);
+    if (!grens) assert.equal(o.net.at(-1).start, T0 - 5 * MIN, 'alleen het eind aanvullen');
+  }
+  // Een 429 zet de grens weer aan, een etmaal lang.
+  o = opzet();
+  o.c.antwoord = () => json({}, 429, { 'Retry-After': '5' });
+  later = o.vraag(T0 - UUR, T0);
+  await o.rust();
+  assert.equal(o.opslag.get('be_hist_limiet_v1'), String(T0)); assert.equal(o.c.H.status().limiet, true);
+  o.c.antwoord = v => json(bereik(v.start, v.end));
+  await o.verder(6000);
+  assert.equal((await later).status, 200, 'de herkansing na de Retry-After lukt'); assert.equal(o.net.length, 2);
+  // Onder de grens telt de teller weer (zie 7): met twee aanvragen van Balans in de laatste minuut wacht een
+  // aanroeper die alleen een verser eind wil; kan dat niet binnen 20 s, dan 429 zonder aanvraag.
+  await o.verder(10 * MIN); await sync(o); await sync(o); await o.verder(5000);
+  a = await lees(await o.vraag(T0 - UUR, o.klok.nu));
+  assert.equal(a.status, 429); assert.equal(a.wacht, '55'); assert.equal(o.net.length, 4);
+  await o.verder(24 * UUR);
+  assert.equal(o.c.H.status().limiet, false, 'na een etmaal zonder 429 geldt de grens niet meer');
+
+  // 22. Met grens, maar Balans' eerste aanvraag ging al voordat het script draaide (start op 240 ms, het script op
+  // 5000 ms): dan niet op dat antwoord wachten. Een aanvraag van Balans van na de start wordt wel afgewacht.
+  o = opzet({ actueel: true, netGeladen: true, limiet: true, gemist: 240 });
+  later = o.vraag(T0 - 12 * UUR, T0); klaar = false;
+  later.then(() => { klaar = true; });
+  await o.rust();
+  assert.equal(klaar, true); assert.equal(o.net.length, 1); assert.equal(o.c.H.status().natiefGemist, true);
+  o = opzet({ actueel: true, netGeladen: true, limiet: true, gemist: 6000 });
+  later = o.vraag(T0 - 12 * UUR, T0); klaar = false;
+  later.then(() => { klaar = true; });
+  await o.verder(5000);
+  assert.equal(klaar, false); assert.equal(o.net.length, 0); assert.equal(o.c.H.status().natiefGemist, false);
+
+  // 23. Na het wachten eerst opnieuw kijken: dekt Balans' eerste antwoord het gevraagde al, dan geen eigen aanvraag.
+  o = opzet({ actueel: true, netGeladen: true, limiet: true });
+  later = o.vraag(T0 - UUR, T0); klaar = false;
+  later.then(() => { klaar = true; });
+  await o.verder(3000);
+  assert.equal(klaar, false); assert.equal(o.net.length, 0);
+  o.c.antwoord = v => json(v.sync ? bereik(o.klok.nu - 6 * UUR, o.klok.nu) : bereik(v.start, v.end));
+  await sync(o);
+  await o.verder(1100);
+  assert.equal(klaar, true); assert.equal(o.net.length, 1, 'alleen Balans\' eigen aanvraag');
+  assert.equal((await lees(await later)).body.rows.length, 61);
+
+  // 24. Bewaren in IndexedDB hooguit elke 30 s (was vijf minuten): bij het sluiten van een tabblad haalt het
+  // bewaren het niet altijd, en de volgende pagina begon dan met een kwartier oude metingen.
+  const idb24 = new Map();
+  o = opzet({ idb: idb24 });
+  await o.vraag(T0 - UUR, T0); await o.verder(3000);
+  const eerst24 = idb24.get('test').op;
+  await o.verder(60000); await o.vraag(T0 - UUR, o.klok.nu); await o.verder(1000);
+  assert.equal(idb24.get('test').op, eerst24, 'twee seconden na het antwoord, niet meteen');
+  await o.verder(2000);
+  assert(idb24.get('test').op > eerst24, 'binnen een minuut opnieuw bewaard');
+  assert.equal(idb24.get('test').dekking[0].tot, o.klok.nu - 3000);
+
+  // 25. Review van 21-12-2026. Bewaarde dekking van drie uur oud en dan een lege verversing van Balans (de pagina
+  // had de rest al, wij niet: het script mist haar eerste antwoord): de dekking schuift niet op, het gat wordt gevuld.
+  {
+    const idb25 = new Map(), eind25 = T0 - 3 * UUR, b25 = bereik(T0 - 20 * UUR, eind25);
+    idb25.set('test', { op: eind25, rijen: b25.rows, monsters: [], dekking: [{ van: T0 - 20 * UUR, tot: eind25 }] });
+    o = opzet({ actueel: true, idb: idb25 });
+    o.c.antwoord = v => v.sync ? json({ rows: [], priceSamples: [], latest: null, start: T0 - 6 * UUR, end: T0, replaceFrom: T0, replaceThrough: T0 - 1, cursor: 'c' }) : json(bereik(v.start, v.end));
+    const u25 = new URL(PAD + '?installation=test&sync=1&cursor=b&start=' + (T0 - 6 * UUR) + '&end=' + T0);
+    await o.c.H.fetch(u25, u25, {}); await o.rust();
+    assert.equal(o.c.H.status().installaties[0].dekking[0].secondenOud, 3 * 3600, 'de dekking is niet opgeschoven');
+    a = await lees(await o.vraag(T0 - 12 * UUR, T0));
+    assert.equal(o.net.filter(x => !x.sync).length, 1, 'het gat wordt opgehaald');
+    // Op Actueel het hele venster (zie 29): het bewaarde stuk begint 20 uur terug, de tegels vragen 24 uur en een kwartier.
+    assert.equal(o.net.at(-1).start, T0 - 25 * UUR);
+    assert.equal(a.body.rows.length, 12 * 60 + 1, 'twaalf uur zonder gat');
+    // Een antwoord op een aanvraag met cursor zonder replaceFrom wist niets: zonder de cursor mee te wegen gold het
+    // als volledig antwoord en verving het alles in [start, end] (hier zes uur). Voor de dekking geldt dezelfde regel
+    // als bij de lege verversing hierboven: liep onze dekking tot hooguit 100 s geleden, dan schuift het eind mee naar
+    // nu (na één minuut); was hij ouder, dan blijft hij staan (na drie minuten).
+    for (const oud of [MIN, 3 * MIN]) {
+      o = opzet({ actueel: true });
+      await o.vraag(T0 - 2 * UUR, T0);
+      const voor25 = o.c.H.status().installaties[0].rijen;
+      assert.equal(voor25, 25 * 60 + 1, 'op Actueel het hele venster, één meting per minuut');
+      await o.verder(oud);
+      const nu25 = o.klok.nu;
+      o.c.antwoord = () => json({ rows: rijen(nu25, nu25), priceSamples: [], latest: null, start: nu25 - 6 * UUR, end: nu25, cursor: 'd' });
+      const u25b = new URL(PAD + '?installation=test&sync=1&cursor=c');
+      await o.c.H.fetch(u25b, u25b, {}); await o.rust();
+      const na25 = o.c.H.status().installaties[0];
+      assert.equal(na25.rijen, voor25 + 1, 'niets gewist; de ene meting uit het antwoord is erbij');
+      assert.equal(na25.dekking.length, 1); assert(na25.dekking[0].urenTerug >= 25, 'het begin van de dekking staat er nog');
+      assert.equal(na25.dekking[0].secondenOud, oud === MIN ? 0 : 180, oud === MIN ? 'verse dekking schuift mee, zoals bij een lege verversing' : 'oude dekking schuift niet op');
+    }
+  }
+  // 26. Kreeg Balans' eigen aanvraag een 429, dan maakt dat wat wij hebben niet verser: na het wachten gaat de eigen
+  // aanvraag alsnog (review 21-12-2026; de ruimere grens gold al zodra Balans' aanvraag begon).
+  {
+    const idb26 = new Map(), eind26 = T0 - 70000, b26 = bereik(T0 - 20 * UUR, eind26);
+    idb26.set('test', { op: eind26, rijen: b26.rows, monsters: [], dekking: [{ van: T0 - 20 * UUR, tot: eind26 }] });
+    o = opzet({ actueel: true, netGeladen: true, limiet: true, idb: idb26 });
+    o.c.antwoord = v => v.sync ? json({}, 429, { 'Retry-After': '3' }) : json(bereik(v.start, v.end));
+    later = o.vraag(T0 - UUR, T0);
+    await o.verder(500);
+    const u26 = new URL(PAD + '?installation=test&sync=1'); await o.c.H.fetch(u26, u26, {}); await o.rust();
+    await o.verder(25000);
+    a = await lees(await later);
+    assert.equal(o.net.filter(x => !x.sync).length, 1, 'de eigen aanvraag ging uit'); assert.equal(a.status, 200); assert.equal(a.body.beHistorie, 'geheugen');
+    assert(a.body.rows.at(-1).t > T0 - 60000, 'met verse metingen: ' + (T0 - a.body.rows.at(-1).t));
+  }
+
+  // 27. Een gat in de bewaarde metingen dat als gedekt geboekt staat (gezien 21-12-2026: een uur): bij het inlezen
+  // wordt de dekking daar gesplitst en haalt één eigen aanvraag het gat op.
+  {
+    const idb27 = new Map(), eind27 = T0 - 30000, alle = bereik(T0 - 20 * UUR, eind27).rows, gatVan = T0 - 8 * UUR, gatTot = T0 - 7 * UUR;
+    idb27.set('test', { op: eind27, rijen: alle.filter(r => r.t <= gatVan || r.t >= gatTot), monsters: [], dekking: [{ van: T0 - 20 * UUR, tot: eind27 }] });
+    o = opzet({ idb: idb27 });
+    a = await lees(await o.vraag(T0 - 12 * UUR, T0));
+    assert.equal(o.net.length, 1, 'één eigen aanvraag'); assert.equal(o.net[0].start, gatVan - 5 * MIN, 'vanaf vijf minuten voor het gat');
+    assert.equal(a.body.rows.length, 12 * 60 + 1, 'twaalf uur zonder gat');
+    assert.equal(o.c.H.status().installaties[0].dekking.length, 1, 'daarna weer één stuk');
+    // Zonder gat verandert er niets: geen aanvraag.
+    const idb27b = new Map(); idb27b.set('test', { op: eind27, rijen: alle, monsters: [], dekking: [{ van: T0 - 20 * UUR, tot: eind27 }] });
+    o = opzet({ idb: idb27b });
+    await o.vraag(T0 - 12 * UUR, T0); assert.equal(o.net.length, 0, 'bewaard en compleet: uit het geheugen');
+    // Een bewaard stuk zonder één meting vervalt; uitgedunde metingen (één per vijf minuten) zijn geen gat.
+    const idb27c = new Map(); idb27c.set('test', { op: eind27, rijen: [], monsters: [], dekking: [{ van: T0 - 20 * UUR, tot: eind27 }] });
+    o = opzet({ idb: idb27c }); await o.vraag(T0 - UUR, T0); assert.equal(o.net.length, 1, 'niets bewaard: gewoon ophalen'); assert.equal(o.net[0].start, T0 - UUR);
+    const idb27d = new Map(); idb27d.set('test', { op: eind27, rijen: alle.filter(r => r.t % (5 * MIN) === 0 || r.t > T0 - 10 * MIN), monsters: [], dekking: [{ van: T0 - 20 * UUR, tot: eind27 }] });
+    o = opzet({ idb: idb27d }); await o.vraag(T0 - 12 * UUR, T0); assert.equal(o.net.length, 0, 'dun maar zonder gat');
+    // De staart: houden de bewaarde metingen twee uur voor het eind van de geboekte dekking op, dan loopt de dekking
+    // tot de laatste meting en haalt één eigen aanvraag de rest op. Anders gold dat stuk als vers en kreeg de
+    // aanroeper twee uur te weinig, zonder aanvraag.
+    const idb27e = new Map(); idb27e.set('test', { op: eind27, rijen: alle.filter(r => r.t <= T0 - 2 * UUR), monsters: [], dekking: [{ van: T0 - 20 * UUR, tot: eind27 }] });
+    o = opzet({ idb: idb27e });
+    a = await lees(await o.vraag(T0 - 12 * UUR, T0));
+    assert.equal(o.net.length, 1, 'de staart zonder metingen is niet gedekt'); assert.equal(o.net[0].start, T0 - 2 * UUR - 5 * MIN, 'vanaf vijf minuten voor de laatste bewaarde meting');
+    assert.equal(a.body.rows.length, 12 * 60 + 1, 'twaalf uur zonder gat'); assert.equal(a.body.rows.at(-1).t, T0);
+    assert.equal(o.c.H.status().installaties[0].dekking.length, 1, 'één stuk');
+    // Minder dan tien minuten zonder meting aan het eind is geen gat: de dekking blijft tot het bewaarde eind lopen.
+    const idb27f = new Map(); idb27f.set('test', { op: eind27, rijen: alle.filter(r => r.t <= T0 - 5 * MIN), monsters: [], dekking: [{ van: T0 - 20 * UUR, tot: eind27 }] });
+    o = opzet({ idb: idb27f });
+    a = await lees(await o.vraag(T0 - 12 * UUR, T0));
+    assert.equal(o.net.length, 0, 'vijf minuten zonder meting: uit het geheugen'); assert.equal(a.body.rows.at(-1).t, T0 - 5 * MIN);
+    assert.equal(o.c.H.status().installaties[0].dekking[0].secondenOud, 30, 'het bewaarde eind staat er nog');
+  }
+
+  // 28. Zonder grens wacht een tweede eigen aanvraag twee seconden, geen halve minuut (22-12-2026: de tegels van de
+  // afgelopen 24 uur kwamen na het dagresultaat pas na 30 s aan de beurt, via een 429 en een nieuwe poging).
+  {
+    const o28 = opzet();
+    await o28.vraag(T0 - UUR, T0);
+    let klaar28 = false;
+    const later28 = o28.vraag(T0 - 9 * UUR, T0); later28.then(() => { klaar28 = true; });
+    await o28.verder(1500);
+    assert.equal(klaar28, false, 'binnen twee seconden nog niet'); assert.equal(o28.net.length, 1);
+    await o28.verder(700);
+    assert.equal(klaar28, true, 'na twee seconden wel'); assert.equal(o28.net.length, 2);
+    assert.equal((await later28).status, 200, 'en geen 429');
+    assert.equal(o28.net[1].start, T0 - 9 * UUR);
+  }
+  // 29. Op Actueel gaat het hele venster in één keer, ook als het geheugen het begin van de eerste aanroeper al
+  // heeft. Bewaard: tot 23 uur geleden en van 17 tot 16 uur geleden (het dashboard stond tussendoor dicht). Het
+  // dagresultaat vraagt 16,5 uur; tot versie 20 ging dan alleen het stuk vanaf 16 uur, en moesten de tegels (24 uur
+  // en een kwartier) een tweede aanvraag doen.
+  {
+    const idb29 = new Map(), oud29 = bereik(T0 - 30 * UUR, T0 - 23 * UUR).rows.concat(bereik(T0 - 17 * UUR, T0 - 16 * UUR).rows);
+    idb29.set('test', { op: T0 - 16 * UUR, rijen: oud29, monsters: [], dekking: [{ van: T0 - 30 * UUR, tot: T0 - 23 * UUR }, { van: T0 - 17 * UUR, tot: T0 - 16 * UUR }] });
+    const o29 = opzet({ actueel: true, idb: idb29 });
+    const dag = await lees(await o29.vraag(T0 - 16.5 * UUR, T0));
+    assert.equal(dag.status, 200); assert.equal(o29.net.length, 1);
+    assert(o29.net[0].start <= T0 - 23 * UUR && o29.net[0].start >= T0 - 23 * UUR - 6 * MIN, 'vanaf het eind van het oudste stuk in het venster, met vijf minuten overlap: ' + (T0 - o29.net[0].start) / UUR);
+    const tegels = await lees(await o29.vraag(T0 - 24.25 * UUR, T0));
+    assert.equal(tegels.status, 200); assert.equal(o29.net.length, 1, 'de tegels hebben geen tweede aanvraag nodig');
+    assert.equal(tegels.body.rows[0].t, T0 - 24.25 * UUR); assert.equal(tegels.body.rows.length, 24.25 * 60 + 1, 'zonder gat');
+  }
 
   // 20. De status voor de console noemt aantallen, geen metingen.
   o = opzet();

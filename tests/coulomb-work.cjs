@@ -14,8 +14,13 @@ vm.runInContext(between('  const sameRows=','  async function request(url){')+be
  await box.persist(rows);box.compute();assert.equal(writes,0);assert.equal(calculations,1);
  const initial=box.result;
  await box.persist(structuredClone(rows));box.compute();assert.equal(writes,0);assert.equal(calculations,1);assert.equal(box.result,initial,'identical samples keep the calculated result');
- await box.persist([[T+30000,48,-55]]);box.compute();assert.equal(writes,1);assert.equal(calculations,2);assert.equal(box.record.rows[1][1],48,'a corrected older timestamp is retained');
- stored.rows.push([T+45000,47,80]);await box.persist([]);box.compute();assert.equal(writes,1);assert.equal(calculations,3);assert.equal(box.record.rows.length,3,'another tab’s added observations are adopted without overwriting them');
+ // 7.9: a poll merges in memory; IndexedDB is written on request (hidden tab, manual anchor) or after ten minutes.
+ await box.persist([[T+30000,48,-55]]);box.compute();assert.equal(writes,0,'a poll does not rewrite the stored record');assert.equal(calculations,2);assert.equal(box.record.rows[1][1],48,'a corrected older timestamp is retained');
+ assert.equal(stored.rows[1][1],49,'the stored record still has the old value');
+ await box.persist([],null,true);box.compute();assert.equal(writes,1,'a forced write stores it');assert.equal(calculations,2);assert.equal(stored.rows[1][1],48);
+ await box.persist([],null,true);assert.equal(writes,1,'nothing new: no second write');
+ stored.rows.push([T+45000,47,80]);await box.persist([]);assert.equal(box.record.rows.length,2,'another tab’s observations are not read on every poll');
+ await box.persist([],null,true);box.compute();assert.equal(writes,1);assert.equal(calculations,3);assert.equal(box.record.rows.length,3,'another tab’s added observations are adopted without overwriting them');
  await box.persist([],{t:T+45000,soc:55,kind:'handmatig'});box.compute();assert.equal(writes,2);assert.equal(calculations,4);assert.equal(box.record.manual[0].soc,55);
  await box.persist([],{t:T+45000,soc:55,kind:'handmatig'});box.compute();assert.equal(writes,2);assert.equal(calculations,4,'the same manual anchor does not repeat full integration');
  const elements=new Map(),el=()=>({textContent:'',hidden:false,replaceChildren(...items){this.items=items;}}),panel={querySelector:q=>{if(!elements.has(q))elements.set(q,el());return elements.get(q);}};

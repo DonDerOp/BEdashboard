@@ -58,12 +58,20 @@
     for(const off of [60,120]){const t=utc-off*60000;const p=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Amsterdam',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(t));if(p===m[4]+':'+m[5])return t;}
     return NaN;
   }
+  // Een tijd zonder tijdzone die in Nederland twee keer voorkomt (het uur na de overgang naar wintertijd).
+  function dubbelUur(value){
+    if(typeof value!=='string'||/(?:Z|[+-]\d\d:?\d\d)$/.test(value))return false;
+    const m=/^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d)(?::(\d\d))?/.exec(value);
+    if(!m)return false;
+    const utc=Date.UTC(+m[1],+m[2]-1,+m[3],+m[4],+m[5],+(m[6]||0)),klok=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Amsterdam',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+    return [60,120].every(off=>klok.format(new Date(utc-off*60000))===m[4]+':'+m[5]);
+  }
   function parseSettlement(body){
     if(body?.error==='No data found')return {quarters:[]};
     const response=body?.Response;
     if(response?.informationType!=='SETTLEMENT_PRICES'||!Array.isArray(response.TimeSeries))
       throw new Fault('format','Geen TenneT-verrekenprijzen in het antwoord.');
-    const quarters=new Map();
+    const quarters=new Map(),dubbel=new Set();
     for(const series of response.TimeSeries){
       const cur=series.currency_Unit_name??series['currency_Unit.name'],unit=series.price_Measurement_Unit_name??series['price_Measurement_Unit.name'];
       if((cur&&cur!=='EUR')||(unit&&unit!=='MWh'))
@@ -77,9 +85,15 @@
           if(shortage===null&&surplus===null)continue;
           const rsRaw=numeric(p.regulation_state??p.regulationState??p.regulation_State);
           const row={start,end,ki:shortage===null?null:shortage/1000,ke:surplus===null?null:surplus/1000,...(rsRaw!==null?{rs:rsRaw}:{})};
+          if(dubbel.has(start))continue;
           const previous=quarters.get(start);
-          if(previous&&(previous.ki!==row.ki||previous.ke!==row.ke))
+          if(previous&&(previous.ki!==row.ki||previous.ke!==row.ke)){
+            // 7.9: in de nacht van de wintertijd komt 02:00-03:00 twee keer voor; zonder tijdzone in het antwoord vallen
+            // beide op hetzelfde kwartier. Die kwartieren blijven dan onbekend; de rest van het antwoord (tot een maand)
+            // blijft bruikbaar. Elke andere tegenstrijdigheid blijft een fout.
+            if(dubbelUur(p.timeInterval_start)){quarters.delete(start);dubbel.add(start);continue;}
             throw new Fault('format','Tegenstrijdige TenneT-verrekenprijzen voor één kwartier.');
+          }
           quarters.set(start,row);
         }
       }
@@ -386,7 +400,11 @@
         const quarters=[...byQuarter.values()].filter(p=>p.start>=quarter(now)-30*86400000).sort((a,b)=>a.start-b.start).slice(-3000);
         return {write:records.length?[{id,quarters}]:[],value:quarters};
       }),
-      reserve:(scope,tab,now,id='live')=>transaction([id,'budget'],r=>{
+      // haast (7.9, alleen verrekenprijzen): een aanvraag waar de gebruiker op wacht ("Beste plan achteraf") hoeft na een
+      // geslaagde aanvraag, of na een geweigerd bereik (HTTP 422: de volgende aanvraag is korter), geen kwartier te
+      // wachten maar een minuut. Na elke andere fout, en voor de daglimiet en de limiet per minuut, geldt hetzelfde als
+      // altijd.
+      reserve:(scope,tab,now,id='live',haast=false)=>transaction([id,'budget'],r=>{
         const saved=r[id];let s=saved?.scope===scope?saved:{id,scope,nextAt:0,attempts:[],failures:0};
         // A changed request implementation gets one fresh attempt instead of
         // inheriting up to fifteen minutes of an older transport failure.
@@ -397,7 +415,8 @@
         const attempts=(s.attempts||[]).filter(t=>t>now-60000);
         const all=(budget.attempts||[]).filter(t=>t>now-60000),daily=(budget.molAttempts||[]).filter(t=>t>now-86400000);
         const settlements=(budget.settlementAttempts||[]).filter(t=>t>now-86400000);
-        const blocked=Math.max(s.nextAt||0,s.leaseUntil||0,budget.nextAt||0,
+        const eigenWacht=haast&&id==='settlement'&&!s.authBlocked&&(!s.failures||s.status===422)?Math.min(s.nextAt||0,(s.lastAttempt||0)+60000):s.nextAt||0;
+        const blocked=Math.max(eigenWacht,s.leaseUntil||0,budget.nextAt||0,
           all.length>=8?all[0]+60000:0,id==='live'&&attempts.length>=5?attempts[0]+60000:0,
           id==='mol'&&daily.length>=500?daily[0]+86400000:0,
           id==='settlement'&&settlements.length>=25?settlements[0]+86400000:0);
@@ -966,6 +985,40 @@
   // mid = laatste middenprijs. Toestand 2: afnemen max(op,mid), invoeden min(af,mid).
   // Alleen afsluiten als het kwartier compleet is; anders blijft de volgende bron staan.
   const PRIJS_CACHE='be_onbalans_tenergy_v1',OFFICIEEL_POGING='be_onbalans_officieel_poging_v1';
+  // 7.9: de pagina "Beste plan achteraf" (paginawereld; die kent de sleutel niet) vraagt officiële verrekenprijzen voor
+  // oudere dagen: PLAN_VRAAG = {start, end, dag, op} in ms (het hele bereik dat de pagina aanbiedt en de dag in beeld),
+  // tien minuten geldig, zodat er alleen wordt opgehaald terwijl de pagina open staat. PLAN_STATUS meldt terug of er een
+  // sleutel is (alleen ja of nee, nooit de sleutel zelf), hoe de laatste aanvraag afliep: poging = {start, end, op, n
+  // (kwartieren van de dag met een prijs), fout, kleiner (geweigerd bereik, daarna korter)}, welke stukken zijn
+  // opgehaald (gedaan) en hoeveel dagen een aanvraag mag beslaan (dagen).
+  const PLAN_VRAAG='be_onbalans_plan_vraag_v1',PLAN_STATUS='be_onbalans_plan_status_v1';
+  // Past de status niet meer in de opslag (vol), dan geldt de kopie in het geheugen: anders weet de volgende ronde niet
+  // dat er net is opgehaald en volgt er elke minuut een aanvraag (review 22-12-2026).
+  let planStatusGeheugen=null;
+  function leesPlanStatus(){if(planStatusGeheugen)return planStatusGeheugen;try{const o=JSON.parse(localStorage.getItem(PLAN_STATUS)||'{}');return o&&typeof o==='object'&&!Array.isArray(o)?o:{};}catch(_){return {};}}
+  function planStatus(veld){
+    const nieuw={...leesPlanStatus(),...veld,sleutel:!!(config.enabled&&config.key)},json=JSON.stringify(nieuw);
+    try{if(localStorage.getItem(PLAN_STATUS)!==json){localStorage.setItem(PLAN_STATUS,json);document.dispatchEvent(new Event('be-onbalans-plan-status'));}planStatusGeheugen=null;}catch(_){planStatusGeheugen=nieuw;}
+    return nieuw;
+  }
+  // Wat er nu op te halen is: {start, end} = een stuk van hooguit PLAN_STATUS.dagen dagen rond de dag die in beeld is
+  // (dagStart, dagEind), binnen het gevraagde bereik en tot een uur geleden (de prijzen van vandaag komen in de
+  // praktijk pas morgen). De specificatie van TenneT (Aether - Settlement Prices 1.5.1, developer.tennet.eu/specs,
+  // parameter date_to, gelezen 11-12-2026): "maximum range is 1 month"; een bereik van ruim 31 dagen gaf die dag HTTP
+  // 422. PLAN_DAGEN = 27: met de marges (hier 2 uur, in settlementPath nog 2 uur) blijft dat onder de kortste maand.
+  // Verandert TenneT de grens, dan halveert het stuk na elke 422 (tot één dag); wat werkt, blijft in de status staan.
+  const PLAN_DAGEN=27;
+  function planWens(now){
+    let w=null;try{w=JSON.parse(localStorage.getItem(PLAN_VRAAG)||'null');}catch(_){w=null;}
+    if(!w||!Number.isFinite(w.start)||!Number.isFinite(w.end)||!Number.isFinite(w.dag)||!Number.isFinite(w.op)||now-w.op>600000||w.op>now+60000)return null;
+    const start=quarter(w.start),end=Math.min(quarter(w.end),quarter(now-3600000)),dag=quarter(w.dag);
+    if(start!==w.start||dag!==w.dag||end<=start||end-start>33*86400000||start<now-62*86400000||dag<start||dag>=end)return null;
+    const opgeslagen=leesPlanStatus().dagen,dagen=Number.isInteger(opgeslagen)&&opgeslagen>=1&&opgeslagen<=PLAN_DAGEN?opgeslagen:PLAN_DAGEN;
+    const lengte=dagen*86400000+2*3600000,dagStart=Math.max(start,dag-3600000),dagEind=Math.min(end,dag+25*3600000);
+    const tot=Math.min(end,Math.max(start,dag-Math.floor((dagen-1)/2)*86400000-3600000)+lengte),van=Math.max(start,tot-lengte);
+    // open = het stuk loopt tot wat er nu op te halen is (een uur geleden); de dag in beeld is dan nog niet voorbij.
+    return {start:van,end:tot,dagStart,dagEind,dagen,open:tot>=quarter(now-3600000)};
+  }
   // 7.6: boven de Europese technische prijsgrens voor balanceringsenergie (±15.000 €/MWh, hier in €/kWh; zie
   // BETenergy in het paginadeel) bestaat geen prijs. Zo'n prijs in de cache telt als afwezig, en een onmogelijke
   // nieuwe prijs vervangt geen bruikbare. Staat er niets bruikbaars, dan wordt hij wel bewaard: het paginadeel
@@ -988,7 +1041,8 @@
     return {ki:ki/1000,ke:ke/1000,rs,op,af,mid,punten:pts.length};
   }
   function leesPrijsCache(){try{const o=JSON.parse(localStorage.getItem(PRIJS_CACHE)||'{}');return o&&typeof o==='object'&&!Array.isArray(o)?o:{};}catch(_){return {};}}
-  function schrijfPrijsCache(c){try{localStorage.setItem(PRIJS_CACHE,JSON.stringify(c));document.dispatchEvent(new Event('be-onbalans-tenergy-update'));}catch(_){}}
+  // Geeft terug of het bewaren lukte (een volle opslag weigert).
+  function schrijfPrijsCache(c){try{localStorage.setItem(PRIJS_CACHE,JSON.stringify(c));document.dispatchEvent(new Event('be-onbalans-tenergy-update'));return true;}catch(_){return false;}}
   const gecontroleerd=new Set();
   function sluitKwartierenAf(rows){
     if(!Array.isArray(rows)||!rows.length)return;
@@ -1024,7 +1078,7 @@
         ...(old.bron==='tenergy'?{tg:{ki:old.ki,ke:old.ke,klaar:!!old.klaar,rs:old.rs??null}}:{})};
       changed=true;
     }
-    if(changed)schrijfPrijsCache(c);
+    return changed?schrijfPrijsCache(c):true;
   }
   let nextSettlementCheck=0;
   function publishSettlement(quarters){
@@ -1044,6 +1098,7 @@
   }
   async function refreshSettlement(){
     const now=Date.now();
+    planStatus({});
     if(now<nextSettlementCheck||destroyed||document.hidden||!config.enabled||!config.key||
        !panelEnabled())return;
     nextSettlementCheck=now+60000;
@@ -1051,6 +1106,52 @@
     try{tariff=JSON.parse(document.getElementById('be-tarief-data')?.textContent||'null');}catch(_){tariff=null;}
     const rijen=tariff?.aan&&Array.isArray(tariff.rijen)?tariff.rijen:[];
     const current={...config};
+    // 7.9: eerst wat "Beste plan achteraf" vraagt: één aanvraag voor het stuk rond de dag in beeld, via dezelfde planner
+    // en dezelfde daglimiet. Een dag die al is opgehaald, wordt niet opnieuw opgehaald: officiële prijzen veranderen niet
+    // meer. Alleen als de aanvraag binnen twee dagen na die dag viel (TenneT publiceert de prijzen van een dag meestal
+    // de dag erna), mag het na zes uur nog eens. Een stuk dat tot "nu" reikte (open), dekt de dag in beeld ook als die
+    // toen nog niet helemaal op te halen was: anders schuift het eind elk kwartier op en volgt er elk kwartier een
+    // aanvraag. Na een fout een kwartier wachten, behalve na een geweigerd bereik (422): dan na een minuut korter.
+    // gedaan = de opgehaalde stukken, zolang de onbalanscache ze bewaart.
+    // Een stuk van ruim na de dag telt alleen als definitief als er van die dag ook echt een officiële prijs in de cache
+    // staat. Kwam er niets binnen (een leeg of half antwoord, of de prijzen pasten niet in de opslag), dan mag het na zes
+    // uur opnieuw; eerder gold zo'n dag 62 dagen lang als opgehaald (review 22-12-2026).
+    const wens=planWens(now),stand=leesPlanStatus(),vorige=stand.poging;
+    const gedaan=(Array.isArray(stand.gedaan)?stand.gedaan:[]).filter(g=>g&&Number.isFinite(g.start)&&Number.isFinite(g.end)&&Number.isFinite(g.op)&&now-g.op<62*86400000);
+    let heeftPrijs=null;
+    const officieel=()=>{if(heeftPrijs===null){heeftPrijs=false;const c=leesPrijsCache();for(let q=quarter(wens.dagStart);q<wens.dagEind;q+=QUARTER)if(c[q]?.bron==='tennet-officieel'){heeftPrijs=true;break;}}return heeftPrijs;};
+    if(wens&&!gedaan.some(g=>g.start<=wens.dagStart&&(g.end>=wens.dagEind||(g.open&&g.end>wens.dagStart))&&(now-g.op<6*3600000||(g.op>=wens.dagEind+48*3600000&&officieel())))&&
+       !(vorige&&vorige.fout&&!vorige.kleiner&&vorige.start<=wens.dagStart&&vorige.end>=wens.dagEind&&now-vorige.op<900000)){
+      const gereserveerd=await coordinator.reserve(current.scope,owner,now,'settlement',true);
+      if(!gereserveerd.reserved){
+        if(gereserveerd.state?.authBlocked)planStatus({bezig:false,wacht:0,poging:{start:wens.start,end:wens.end,op:now,n:0,geenToegang:true,fout:'TenneT weigert de sleutel voor verrekenprijzen. Vraag bij TenneT ook toegang tot Settlement Prices aan.'}});
+        else{
+          planStatus({bezig:false,wacht:gereserveerd.retryAt>now?gereserveerd.retryAt:now+60000});
+          if(gereserveerd.retryAt>now)nextSettlementCheck=Math.max(now+1500,gereserveerd.retryAt);
+        }
+        return;
+      }
+      planStatus({bezig:true,wacht:0});
+      try{
+        const data=await request(current,'settlement',wens);
+        // De planner bewaart alleen de laatste twee dagen; de prijzen van het hele stuk gaan rechtstreeks de cache in.
+        const bewaard=schrijfOfficieel(data.quarters);
+        const bijgewerkt=await coordinator.success(current.scope,owner,data,Date.now(),'settlement');
+        if(bijgewerkt?.scope===current.scope)publishSettlement(bijgewerkt.good?.quarters||[]);
+        const klaar=Date.now();
+        planStatus({bezig:false,dagen:wens.dagen,gedaan:[...gedaan,{start:wens.start,end:wens.end,op:klaar,...(wens.open?{open:true}:{})}].slice(-40),
+          poging:{start:wens.start,end:wens.end,op:klaar,n:data.quarters.filter(p=>p.start>=wens.dagStart&&p.start<wens.dagEind).length,...(wens.open?{open:true}:{}),
+            ...(bewaard?{fout:''}:{fout:'De prijzen van TenneT pasten niet in de opslag van de browser.',opslag:true})}});
+      }catch(error){
+        await coordinator.failure(current.scope,owner,error,Date.now(),'settlement');
+        const kleiner=error?.status===422&&wens.dagen>1;
+        planStatus({bezig:false,...(kleiner?{dagen:Math.max(1,Math.floor(wens.dagen/2))}:{}),
+          poging:{start:wens.start,end:wens.end,op:Date.now(),n:0,kleiner,...(wens.open?{open:true}:{}),
+            fout:kleiner?'TenneT weigert een bereik van '+wens.dagen+' dagen (HTTP 422).':error instanceof Fault?error.message:'De aanvraag kon niet worden voltooid.'}});
+        if(kleiner)nextSettlementCheck=0;
+      }
+      return;
+    }
     const state=await coordinator.read('settlement');
     const quarters=state?.scope===current.scope?state.good?.quarters||[]:[];
     publishSettlement(quarters);
@@ -1243,7 +1344,7 @@
       <div class="actions"><button type="button" data-refresh>Ververs</button><button type="button" data-pause>Pauzeer</button></div>
       <p class="note">TenneT-regelprijs: laagste geactiveerde afregelbiedprijs / hoogste geactiveerde opregelbiedprijs in de bronmeting. De bronleeftijd hierboven is gemeten en kan variëren. Vaker ophalen verwijdert de publicatievertraging van TenneT niet.</p><p class="note" data-poll></p><details><summary>Verbindingsinfo & aanvraaglimieten</summary><p class="note" data-diagnostic></p></details>
       <details data-settings open><summary data-settings-title>API-sleutel instellen</summary><p class="note" data-key-state></p><form data-form>
-        <p class="note"><a href="https://developer.tennet.eu/" target="_blank" rel="noopener noreferrer">API-sleutel aanvragen bij TenneT</a>. Kies Production en vraag toegang tot Balance Delta High Res en Merit Order List aFRR & mFRRsa.</p>
+        <p class="note"><a href="https://developer.tennet.eu/" target="_blank" rel="noopener noreferrer">API-sleutel aanvragen bij TenneT</a>. Kies Production en vraag toegang tot Balance Delta High Res en Merit Order List aFRR & mFRRsa, en tot Settlement Prices voor de verrekenprijzen (ook nodig voor “Beste plan achteraf”).</p>
         <label for="tn-env">Omgeving</label><select id="tn-env" data-env-select><option value="production">Production — actuele marktgegevens</option><option value="acceptance">Acceptance — TenneT-testomgeving</option></select>
         <label for="tn-key" data-key-label>TenneT API-sleutel</label><input id="tn-key" data-key type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Vul je eigen API-sleutel in">
         <div class="actions"><button data-connect type="submit">Test & start</button><button data-forget type="button">Sleutel wissen</button></div>
@@ -1296,6 +1397,7 @@
     function settingChanged(){clearTimeout(timer);mount();if(panelEnabled())tick();}
     document.addEventListener('be-afrr-market-change',settingChanged);
     document.addEventListener('be-tennet-connection-change',()=>{if(!busy)tick();});
+    document.addEventListener('be-onbalans-plan-vraag',()=>{nextSettlementCheck=0;if(!busy)tick();});
     window.addEventListener('storage',event=>{if(event.key===PANEL_SETTING||event.key===CONNECTION_BACKUP||event.key===null)settingChanged();});
     window.addEventListener('pagehide',()=>{destroyed=true;clearTimeout(timer);});
     window.addEventListener('pageshow',()=>{destroyed=false;tick();});

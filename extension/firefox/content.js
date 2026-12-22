@@ -513,7 +513,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   // 6.7: tarieven per kalenderjaar. Balans rekent EB en vermindering per jaar
   // (jaarafrekening 2025/2026: EB 0,12286 resp. 0,11085 incl. btw; vermindering
   // 635,19/365 resp. 628,96/365 per dag). Instellingen in Financieel winnen.
-  // 2027: Belastingplan 2027 na rectificatie (16-09-2026), nog niet door de Eerste Kamer.
+  // 2027: Belastingplan 2027 na rectificatie (16-09-2026), door de Eerste Kamer aangenomen op 15-12-2026.
   var EB_JAAR  = {'2025': 0.10154, '2026': 0.09161, '2027': 0.08802};   // excl. btw, schijf 1
   var VER_JAAR = {'2025': 524.95,  '2026': 519.80,  '2027': 519.58};    // excl. btw, per jaar
   // Netbeheer incl. btw per dag zoals Balans Enexis factureert (2025: 1,30390; 2026: 1,30365).
@@ -2251,7 +2251,8 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     var PAD = '/customer/current-history/api/';
     var VENSTER = 25 * 3600000;          // zo ver terug levert de bron
     var MINUUT = 60000, MAX_PER_MINUUT = 3;
-    var EIGEN_TUSSENTIJD = 30000;        // tussen twee eigen aanvragen
+    var EIGEN_TUSSENTIJD = 30000;        // tussen twee eigen aanvragen, zolang de grens geldt
+    var EIGEN_KORT = 2000;               // en anders
     var VERS_EIGEN = 60000;              // zo oud mag het eind van de dekking zijn zonder Balans' eigen verversing
     var VERS_NATIEF = 100000;            // en met: die komt elke minuut
     var NATIEF_ACTIEF = 150000;          // zo lang na een aanvraag van Balans rekenen we op de volgende
@@ -2261,10 +2262,27 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     var EERST_BALANS = 20000;            // zo lang na het laden gaat op Actueel Balans' eigen grafiek voor
     var SPELING = 300000;                // de bron begint zelden precies op het gevraagde begin
     var TELLER = 'be_hist_verzoeken_v1', WACHT = 'be_hist_wacht_tot_v1';
-    var DB_NAAM = 'be-historie-v1', BEWAAR_TUSSEN = 300000;
+    var DB_NAAM = 'be-historie-v1', BEWAAR_TUSSEN = 30000;
+    var LIMIET = 'be_hist_limiet_v1', LIMIET_GELDT = 24 * 3600000;
     var winkels = {};
     function klok() { return Date.now(); }
     var GESTART = klok();
+    // Heeft Balans' pagina de historie al opgevraagd voordat dit script draaide, dan zien we dat eerste antwoord
+    // nooit en heeft wachten erop geen zin. Gezien op 21-12-2026: Tampermonkey laadt het script pas na de eerste
+    // aanvraag van de pagina (0,24 s), waarna de tegels steeds de volle EERST_BALANS wachtten. Een aanvraag staat
+    // pas in de lijst van de browser als hij klaar is: daarom bij het wachten kijken, niet bij het starten.
+    var GESTART_PERF = (function () { try { return performance.now(); } catch (e) { return 0; } })();
+    function natiefGemist() {
+      try {
+        return performance.getEntriesByType('resource').some(function (e) { return e.name.indexOf(PAD) !== -1 && e.startTime < GESTART_PERF; });
+      } catch (e) { return false; }
+    }
+    // Geldt Balans' grens van ongeveer drie per minuut nog? Op 21-12-2026 niet meer: veertien aanvragen binnen een
+    // minuut kregen alle een 200. Daarom remt de plugin zich alleen nog af (de teller, voorrang voor Balans' grafiek)
+    // als de bron de laatste LIMIET_GELDT echt een 429 gaf; een Retry-After geldt altijd.
+    function limiet() {
+      try { return klok() - (Number(localStorage.getItem(LIMIET)) || 0) < LIMIET_GELDT; } catch (e) { return true; }
+    }
     function opActueel() { return typeof isActueelPagina === 'function' && isActueelPagina(); }
     function winkel(id) {
       var w = winkels[id];
@@ -2276,8 +2294,8 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     }
     /* Het geheugen overleeft het laden van een pagina niet, en Balans' eigen pagina doet bij het laden zelf al drie
      * tot vier aanvragen in een halve minuut (gezien op 16-12-2026): een eigen aanvraag voor de rest van de dag
-     * verliest het daar dan van. Daarom staat het geheugen ook in IndexedDB (alleen in deze browser): elke vijf
-     * minuten en bij het verlaten van de pagina. Een volgende pagina of een tweede tabblad begint daarmee en heeft
+     * verliest het daar dan van. Daarom staat het geheugen ook in IndexedDB (alleen in deze browser): hooguit elke
+     * BEWAAR_TUSSEN en bij het verlaten van de pagina. Een volgende pagina of een tweede tabblad begint daarmee en heeft
      * meestal genoeg aan wat Balans zelf ophaalt. */
     function metDb(soort, werk) {
       return new Promise(function (ok, mis) {
@@ -2328,7 +2346,29 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       b.dekking.forEach(function (d) {
         if (d && Number.isFinite(d.van) && Number.isFinite(d.tot) && d.tot > grens) dek(w, Math.max(d.van, grens), Math.min(d.tot, t));
       });
+      controleer(w);
       w.lijst = null;
+    }
+    /* 7.9: de dekking moet kloppen met de metingen. Gezien op 21-12-2026: in het bewaarde geheugen ontbrak een uur
+     * aan metingen (07:00–08:00) dat wel als gedekt geboekt stond, terwijl de bron die metingen gewoon had; een restant
+     * van de lege verversing die de dekking tot 7.8 te ver opschoof. De tegels rekenden daardoor met een uur te weinig
+     * en "Gemiste handel" kon niet rekenen. Bij het inlezen wordt een gedekt stuk daarom gesplitst waar tussen twee
+     * metingen meer dan GAT zit; de eerstvolgende eigen aanvraag haalt het gat op (of bevestigt dat de bron daar niets
+     * heeft: dan geldt het gevraagde tijdvak voor deze pagina als gedekt). Een stuk zonder metingen vervalt. */
+    var GAT = 600000;
+    function controleer(w) {
+      var tijden = Array.from(w.rijen.keys()).sort(function (x, y) { return x - y; }), uit = [];
+      w.dekking.forEach(function (d) {
+        var begin = d.van, vorige = null, iets = false;
+        tijden.forEach(function (x) {
+          if (x < d.van || x > d.tot) return;
+          if (vorige !== null && x - vorige > GAT) { uit.push({ van: begin, tot: vorige }); begin = x; }
+          vorige = x; iets = true;
+        });
+        if (iets) uit.push({ van: begin, tot: vorige !== null && d.tot - vorige > GAT ? vorige : d.tot });
+        else if (d.tot - d.van <= GAT) uit.push(d);
+      });
+      w.dekking = uit.filter(function (d) { return d.tot > d.van; });
     }
     // De aanvragen van de laatste minuut, van alle tabbladen: {t, e} met e = 1 voor een eigen aanvraag.
     function leesTeller() {
@@ -2346,7 +2386,10 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     // Zoals Balans' eigen pagina: Retry-After in seconden, tussen 1 en 60. Geeft de wachttijd in ms.
     function zetWacht(r) {
       var s = Math.min(60, Math.max(1, Number(r && r.headers && r.headers.get('Retry-After')) || 60));
-      try { localStorage.setItem(WACHT, String(Math.max(wachtTot(), klok() + s * 1000))); } catch (e) {}
+      try {
+        localStorage.setItem(WACHT, String(Math.max(wachtTot(), klok() + s * 1000)));
+        localStorage.setItem(LIMIET, String(klok()));
+      } catch (e) {}
       return s * 1000;
     }
     // Hoe lang een eigen aanvraag nog moet wachten; 0 = mag nu. dringend: de aanroeper heeft het begin van zijn
@@ -2358,7 +2401,12 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       if (w > 0) return w;
       var lijst = leesTeller(), laatsteEigen = 0;
       lijst.forEach(function (x) { if (x.e) laatsteEigen = x.t; });
-      if (laatsteEigen && t - laatsteEigen < EIGEN_TUSSENTIJD) return EIGEN_TUSSENTIJD - (t - laatsteEigen);
+      // Zonder grens alleen een korte adempauze. Tot 7.9 (versie 20) gold de halve minuut altijd: wie na het
+      // dagresultaat een ouder begin vroeg (de tegels van de afgelopen 24 uur), wachtte die uit, liep daarbij over
+      // MAX_WACHT heen en kwam pas bij de volgende poging aan de beurt. Gemeten op 22-12-2026: tegels na 30 s.
+      var grens = limiet(), pauze = grens ? EIGEN_TUSSENTIJD : EIGEN_KORT;
+      if (laatsteEigen && t - laatsteEigen < pauze) return pauze - (t - laatsteEigen);
+      if (!grens) return 0;
       var vrij = dringend ? MAX_PER_MINUUT : MAX_PER_MINUUT - 1;
       if (lijst.length >= vrij) return lijst[lijst.length - vrij].t + MINUUT - t;
       return 0;
@@ -2388,10 +2436,11 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     // er voor dat tijdvak was: de bron dunt oudere metingen uit, dus de tijdstippen verschuiven. Bij een eigen
     // aanvraag (gevraagd) geldt het gevraagde tijdvak als gedekt, wat het antwoord ook als start en end noemt:
     // levert de bron minder (korter bewaard, een klok die afwijkt), dan helpt opnieuw vragen niet.
-    function neem(id, j, van, tot, gevraagd) {
+    // cursor = het was een antwoord op een aanvraag met cursor (alleen wijzigingen), ook als replaceFrom ontbreekt.
+    function neem(id, j, van, tot, gevraagd, cursor) {
       if (!j || !Array.isArray(j.rows)) return false;
       var w = winkel(id), t = klok();
-      var deel = Number.isFinite(j.replaceFrom), leeg = !(j.replaceThrough >= j.replaceFrom);
+      var deel = Number.isFinite(j.replaceFrom) || !!cursor, leeg = !(j.replaceThrough >= j.replaceFrom);
       var a = gevraagd || !Number.isFinite(j.start) ? van : j.start;
       // Een eind dat vlak bij nu ligt is "tot nu": de klok van de bron loopt niet precies gelijk met de onze.
       var b = gevraagd || !Number.isFinite(j.end) || Math.abs(j.end - t) < SPELING ? Math.min(tot, t) : Math.min(j.end, t);
@@ -2405,8 +2454,12 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       if (!deel) dek(w, a, b);
       else {
         // Alleen wijzigingen: de pagina had de rest van [start, end] al. Wij ook, als onze dekking daar aansluit.
+        // 7.9: zonder wijzigingen alleen als onze dekking zelf nog vers was. De pagina had de rest al, wij niet per
+        // se: het script mist het eerste, volledige antwoord van de pagina (gezien 21-12-2026) en begint dan met wat
+        // bewaard was. Zonder deze grens gold een bewaarde dekking van uren oud na één lege verversing als "tot nu",
+        // met een gat ertussen.
         var laatste = w.dekking[w.dekking.length - 1];
-        if (laatste && laatste.tot >= a && (leeg || j.replaceFrom <= laatste.tot + MINUUT)) laatste.tot = Math.max(laatste.tot, b);
+        if (laatste && laatste.tot >= a && (leeg ? laatste.tot >= t - VERS_NATIEF : j.replaceFrom <= laatste.tot + MINUUT)) laatste.tot = Math.max(laatste.tot, b);
         else if (!leeg) dek(w, Math.max(a, j.replaceFrom), Math.min(b, j.replaceThrough));
       }
       var grens = t - VENSTER - 3600000;
@@ -2449,19 +2502,22 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         if (verborgen()) return Promise.reject(fout(429, MINUUT));
         // Op Actueel laadt Balans' pagina bij het begin zelf twee tot vier keer. Die grafiek gaat voor: de eigen
         // aanvraag wacht tot het eerste antwoord daarvan binnen is, hooguit EERST_BALANS na het laden.
-        var ms = !w.natiefGoed && opActueel() ? Math.min(1000, GESTART + EERST_BALANS - klok()) : 0;
+        // Alleen zolang de grens geldt, en niet als dat eerste antwoord al voor ons vertrek binnen was.
+        var ms = !w.natiefGoed && opActueel() && limiet() && !natiefGemist() ? Math.min(1000, GESTART + EERST_BALANS - klok()) : 0;
         if (ms <= 0) ms = eigenWacht(dringend());
         if (ms <= 0) return Promise.resolve();
         if (klok() + ms - begonnen > MAX_WACHT) return Promise.reject(fout(429, ms));
         return slaap(ms + 50).then(wacht);
       }
       function stuur(herkansing) {
-        var t = klok(), start = Math.max(w.wens, t - VENSTER), a;
+        // Op Actueel vragen de onderdelen na elkaar elk een ander begin (het dagresultaat sinds middernacht, de
+        // tegels 24 uur en een kwartier): het hele venster gaat in één keer. Dat geldt ook als het geheugen het begin
+        // van de eerste aanroeper al heeft: tot versie 20 telde dan alleen diens begin, en moest de volgende
+        // aanroeper met een ouder begin een tweede aanvraag doen.
+        var t = klok(), start = opActueel() ? t - VENSTER : Math.max(w.wens, t - VENSTER), a;
         var stuk = w.dekking.filter(function (d) { return d.van <= start + SPELING && d.tot > start; })[0];
         // Het begin is er al: alleen aanvullen vanaf waar dat stuk ophoudt, met vijf minuten overlap.
-        if (stuk) a = Math.max(start, stuk.tot - 300000);
-        // Op Actueel vragen de onderdelen na elkaar elk een ander begin: haal het hele venster in één keer.
-        else a = opActueel() ? t - VENSTER : start;
+        a = stuk ? Math.max(start, stuk.tot - 300000) : start;
         a = Math.floor(a);
         w.verzonden = true;
         var u = new URL(PAD, location.origin);
@@ -2485,7 +2541,15 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
           return r.json().then(function (j) { if (!neem(id, j, a, t, true)) throw fout(502); });
         }).then(function () { klaar(); }, function (e) { klaar(); throw e; });
       }
-      var taak = wacht().then(function () { return stuur(false); });
+      // Na het wachten eerst opnieuw kijken: een antwoord van Balans' pagina kan het intussen al dekken. Een eigen
+      // aanvraag daarna was overbodig en kostte Balans' grafiek een plek (7.8).
+      var taak = wacht().then(function () {
+        // De ruimere grens alleen als een aanvraag van Balans kort geleden ook lukte (natiefGoed): een aanvraag die
+        // alleen begon en een 429 kreeg, maakt wat wij hebben niet verser.
+        var t = klok(), vers = t - w.natiefGoed < NATIEF_ACTIEF ? VERS_NATIEF : VERS_EIGEN;
+        if (gedekt(w, Math.max(w.wens, t - VENSTER), t - vers)) return;
+        return stuur(false);
+      });
       w.eigen = taak;
       function vrij() { if (w.eigen === taak) w.eigen = null; }
       taak.then(vrij, vrij);
@@ -2516,7 +2580,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         throw e;
       });
     }
-    function natief(id, input, init) {
+    function natief(id, input, init, cursor) {
       var w = winkel(id);
       tel(false);
       w.natiefOp = klok();
@@ -2524,7 +2588,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       var klaar = p.then(function (r) {
         if (r.status === 429) { zetWacht(r); return null; }
         if (!r.ok) return null;
-        return r.clone().json().then(function (j) { if (neem(id, j, NaN, klok(), false)) w.natiefOp = w.natiefGoed = klok(); });
+        return r.clone().json().then(function (j) { if (neem(id, j, NaN, klok(), false, cursor)) w.natiefOp = w.natiefGoed = klok(); });
       }).catch(function () {}).then(function () { if (w.natief === klaar) w.natief = null; });
       w.natief = klaar;
       return p;
@@ -2532,7 +2596,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     // u is de URL van de aanvraag. Geeft altijd een Response terug, of de netwerkfout van de eigen aanvraag.
     function haalAntwoord(u, input, init) {
       var id = u.searchParams.get('installation') || '';
-      if (u.searchParams.has('sync') || u.searchParams.has('cursor')) return natief(id, input, init);
+      if (u.searchParams.has('sync') || u.searchParams.has('cursor')) return natief(id, input, init, u.searchParams.has('cursor'));
       var t = klok(), van = Number(u.searchParams.get('start')), tot = Number(u.searchParams.get('end'));
       if (!u.searchParams.has('start') || !Number.isFinite(van)) van = t - VENSTER;
       if (!u.searchParams.has('end') || !Number.isFinite(tot)) tot = t;
@@ -2546,7 +2610,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     }
     // Voor controle in de console: alleen aantallen en tijden, geen metingen.
     function status() {
-      var t = klok(), uit = { versie: 14, aanvragenLaatsteMinuut: leesTeller().length, wachtMs: Math.max(0, wachtTot() - t), installaties: [] };
+      var t = klok(), uit = { versie: 26, limiet: limiet(), natiefGemist: natiefGemist(), aanvragenLaatsteMinuut: leesTeller().length, wachtMs: Math.max(0, wachtTot() - t), installaties: [] };
       Object.keys(winkels).forEach(function (id) {
         var w = winkels[id];
         uit.installaties.push({ rijen: w.rijen.size, monsters: w.monsters.size,
@@ -2901,8 +2965,6 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
    * ============================================================
    */
 
-  var ACTUEEL_SALDEERT =
-    true;
 
   var actueelAan =
     localStorage.getItem(
@@ -2943,25 +3005,17 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     );
   }
 
-  function actueelAllin(
-    kaal,
-    isExport
-  ) {
-    return isExport
-      ? (
-          kaal * BTW -
-          OPSLAG +
-          (
-            ACTUEEL_SALDEERT
-              ? EB
-              : 0
-          )
-        )
-      : (
-          kaal * BTW +
-          OPSLAG +
-          EB
-        );
+  // Kale marktprijs naar all-in, met de regels van het jaar van tijdstip t (beJaarRegels; standaard nu). 7.9: tot
+  // en met 2026 met saldering, vanaf 2027 teruglevering zonder energiebelasting en btw.
+  function actueelAllin(kaal, isExport, t) {
+    return beAllin(kaal, isExport, beJaarRegels(beJaarOp(t)));
+  }
+
+  // De regels van vorig, dit en volgend jaar voor de paginascripts: {jaar: {eb, saldeert, btwTerug}}.
+  function actueelJaren() {
+    var nu = +beJaarOp(), uit = {};
+    for (var y = nu - 1; y <= nu + 1; y++) { var j = beJaarRegels(String(y)); uit[y] = {eb: j.ebBtw, saldeert: j.saldeert, btwTerug: j.oud}; }
+    return uit;
   }
 
   var ACTUEEL_BRIDGE_CODE =
@@ -3006,7 +3060,9 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     " var ctxRef=null;\n" +
     " function chart(){return (typeof Chart!=='undefined'&&Chart.getChart)?Chart.getChart(CANVAS):null;}\n" +
     " function euro(v){return '\\u20ac '+v.toFixed(3).replace('.',',');}\n" +
-    " function allin(kaal,isExport){return isExport?kaal*st.btw-st.opslag+(st.saldeert?st.eb:0):kaal*st.btw+st.opslag+st.eb;}\n" +
+    " // 7.9: de regels van het Nederlandse kalenderjaar van tijdstip t (op 1 januari altijd UTC+1); vanaf 2027 teruglevering zonder EB en btw.\n" +
+    " function regels(t){var y=new Date((Number.isFinite(t)?t:Date.now())+3600000).getUTCFullYear(),j=st.jaren&&st.jaren[y];return j||{eb:st.eb,saldeert:st.saldeert,btwTerug:true};}\n" +
+    " function allin(kaal,isExport,t){var j=regels(t);return isExport?(j.btwTerug?kaal*st.btw-st.opslag+(j.saldeert?j.eb:0):kaal-st.opslag/st.btw):kaal*st.btw+st.opslag+j.eb;}\n" +
     " function prijsRij(c,tekst,x,y){\n" +
     "  var t;\n" +
     "  if(/^\\s*(?:Nu|ISP)\\b/i.test(tekst))t=Date.now();\n" +
@@ -3025,7 +3081,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     "   var richting=deel.match(/^\\s*(Import|Inkoop|Afname|Export|Invoeding|Teruglevering|Teruglever|Injectie)\\b/i);\n" +
     "   var uitvoer=richting&&/^(Export|Invoeding|Teruglevering|Teruglever|Injectie)$/i.test(richting[1]);\n" +
     "   var kaal=richting&&rij?rij[uitvoer?'ke':'ki']:null,bekend=Number.isFinite(kaal);\n" +
-    "   var nieuw=deel.replace(bedrag,bekend?euro(allin(kaal,!!uitvoer)):'prijs volgt (all-in)');\n" +
+    "   var nieuw=deel.replace(bedrag,bekend?euro(allin(kaal,!!uitvoer,rij&&rij.start)):'prijs volgt (all-in)');\n" +
     "   return bekend?nieuw:nieuw.replace(/\\s*\\/\\s*kWh\\b/gi,'');\n" +
     "  }).join('');\n" +
     " }\n" +
@@ -3066,7 +3122,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     "   try{\n" +
     "    if(st.aan&&typeof tekst==='string'&&/^\\s*Import\\s*[\\u2014\\u2013-]\\s*$/.test(tekst)){\n" +
     "     var leeg=prijsRij(c,tekst,x,y);\n" +
-    "     if(leeg&&Number.isFinite(leeg.ki)){tekst='Import '+euro(allin(leeg.ki,false));if(leeg.epexInjectie)markeer=true;}\n" +
+    "     if(leeg&&Number.isFinite(leeg.ki)){tekst='Import '+euro(allin(leeg.ki,false,leeg.start));if(leeg.epexInjectie)markeer=true;}\n" +
     "    }\n" +
     "   }catch(e){}\n" +
     "   var uit=basisFill(tekst,x,y,mw);\n" +
@@ -3207,7 +3263,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     "  ['ki','ke'].forEach(function(key){\n" +
     "   var primary=prices[key],backup=backfill?.[key],known=Number.isFinite(primary);\n" +
     "   var value=known?primary:backup;\n" +
-    "   comparison[key]=Number.isFinite(value)?(TG.allin?allin(value,key==='ke'):value):null;\n" +
+    "   comparison[key]=Number.isFinite(value)?(TG.allin?allin(value,key==='ke',r.start):value):null;\n" +
     "   comparison[key+'Bron']=known?'Balans':Number.isFinite(backup)?'TenneT':null;\n" +
     "  });\n" +
     "  return comparison;\n" +
@@ -3502,8 +3558,11 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         aan:
           actueelAan,
 
+        // 7.9: eb en saldeert gelden voor dit jaar (oudere paginascripts); jaren geeft per kalenderjaar de energiebelasting
+        // incl. btw, saldering en of teruglevering btw krijgt, zodat de paginascripts elk kwartier met de regels van zijn
+        // jaar rekenen (rond de jaarwisseling staan beide jaren in beeld).
         eb:
-          EB,
+          beJaarRegels(beJaarOp()).ebBtw,
 
         btw:
           BTW,
@@ -3512,7 +3571,10 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
           OPSLAG,
 
         saldeert:
-          ACTUEEL_SALDEERT,
+          beJaarRegels(beJaarOp()).saldeert,
+
+        jaren:
+          actueelJaren(),
 
         // 7.6: de geplande kwartieren van vandaag ({start: 'afrr', 'onbalans' of 'dyn'}), voor arcering en tooltip.
         arcering:
@@ -3711,9 +3773,9 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
           var gm = b.gemengd && b.gemengd.perKwartier[r.start];
           if (gm && (gm.soort === 'afrr' || gm.bovenKwh > 0)) gemengd = {
             soort: gm.soort, planKwh: gm.planKwh, kwh: gm.kwh, dynKwh: gm.dynKwh, bovenKwh: gm.bovenKwh, dynEur: gm.dynEur, bovenEur: gm.bovenEur,
-            pd: actueelAan ? actueelAllin(gm.dyn, false) : gm.dyn,
-            pb: Number.isFinite(gm.boven) ? (actueelAan ? actueelAllin(gm.boven, false) : gm.boven) : null,
-            pg: actueelAan ? actueelAllin(gm.kaal, false) : gm.kaal
+            pd: actueelAan ? actueelAllin(gm.dyn, false, r.start) : gm.dyn,
+            pb: Number.isFinite(gm.boven) ? (actueelAan ? actueelAllin(gm.boven, false, r.start) : gm.boven) : null,
+            pg: actueelAan ? actueelAllin(gm.kaal, false, r.start) : gm.kaal
           };
         }
       }
@@ -3729,8 +3791,8 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         values:r.values,dayAheadExport:r.dayAheadExport,onbalansVergelijking:r.onbalansVergelijking,
         verloop:(r.verloop || []).map(function (v) {
           return { t:v.t, carried:!!v.carried,
-            pi:Number.isFinite(v.ki)?(actueelAan ? actueelAllin(v.ki, false) : v.ki):null,
-            pe:Number.isFinite(v.ke)?(actueelAan ? actueelAllin(v.ke, true) : v.ke):null };
+            pi:Number.isFinite(v.ki)?(actueelAan ? actueelAllin(v.ki, false, r.start) : v.ki):null,
+            pe:Number.isFinite(v.ke)?(actueelAan ? actueelAllin(v.ke, true, r.start) : v.ke):null };
         }),
         wacht: !Number.isFinite(r.ki) && !Number.isFinite(r.ke),
         res: res,
@@ -3739,11 +3801,11 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
 
         // Gemengd kwartier met metingen: de naar volume gewogen prijs van dynamisch en aFRR.
         pi: gemengd ? gemengd.pg : Number.isFinite(r.ki)
-          ? (actueelAan ? actueelAllin(r.ki, false) : r.ki)
+          ? (actueelAan ? actueelAllin(r.ki, false, r.start) : r.ki)
           : null,
 
         pe: Number.isFinite(r.ke)
-          ? (actueelAan ? actueelAllin(r.ke, true) : r.ke)
+          ? (actueelAan ? actueelAllin(r.ke, true, r.start) : r.ke)
           : null
       });
     });
@@ -3760,7 +3822,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     }
 
     n.textContent = (actueelAan
-      ? 'All-in, incl. btw, leverkosten en energiebelasting. '
+      ? (beJaarRegels(beJaarOp()).oud ? 'All-in, incl. btw, leverkosten en energiebelasting. ' : 'All-in: afname incl. btw, leverkosten en energiebelasting; teruglevering zonder btw en energiebelasting. ')
       : 'Kale tarieven, excl. btw, leverkosten en energiebelasting. ') +
       'Dunne, lichtere lijn = lopend kwartier. Tijdens Day Ahead tonen rood en groen de onbalansvergelijking. Details in de tooltip.';
   }
@@ -4027,7 +4089,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       }else tel((w1+w2)*uren/2);
       dekking+=y-x;
     }
-    return dekking?{plus:plus,min:min,deel:tot-vanaf-dekking>300000}:null;
+    return dekking?{plus:plus,min:min,deel:tot-vanaf-dekking>300000,ms:dekking}:null;
   }
   function actueelMeetDagEnergie(j,netRows,dag,tot) {
     j=j||{};
@@ -4105,6 +4167,24 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       // An older storage snapshot must not overwrite a fresh response.
       if (!versOntvangen) ontvang(dag.rows);
     }).catch(function(e){console.warn('[BE Actueel] dagcache:',e.message);});
+    // 7.9: ook de dagtotalen meteen, uit wat BEHistorie al heeft (bewaard door de vorige pagina): vanaf middernacht
+    // tot waar die metingen ophouden. Is dat meer dan vijf minuten geleden, dan staat er ~ voor (actueelTekenDagEnergie).
+    // Het verse antwoord hieronder vervangt het. Dat stuk vragen komt altijd uit het geheugen (BEHistorie.dekking).
+    if (!actueelDagEnergie || actueelDagEnergie.scope !== klant + ':' + energiedag.key) {
+      var dagBegin = Math.min(vanaf, energiedag.start);
+      BEHistorie.dekking(klant).then(function(d){
+        if (!d || versOntvangen || d.van > dagBegin + 300000 || d.tot <= dagBegin) return null;
+        return beDagTegelsHaal(klant, dagBegin, d.tot).then(function(j){
+          if (!j || versOntvangen || revisie !== actueelDagRevisie || KLANT !== klant || iso(new Date()) !== dagKey) return;
+          var netRows = beHistorieMetingen(j);
+          actueelDagEnergie = actueelMeetDagEnergie(j, netRows, energiedag, Math.min(d.tot, tot));
+          // bewaard: uit het geheugen, niet uit een vers antwoord (zie actueelDagstand en verliesRegels).
+          actueelDagEnergie.bewaard = true;
+          actueelTekenDagEnergie();
+          ontvang(netRows);
+        });
+      }).catch(function(e){console.warn('[BE Actueel] dagtotalen uit geheugen:',e.message);});
+    }
     var u = new URL('/customer/current-history/api/',location.origin);
     u.searchParams.set('installation',klant);
     u.searchParams.set('start',String(Math.min(vanaf,energiedag.start)));
@@ -4178,13 +4258,13 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       var richting=deel.match(/^\s*(Import|Inkoop|Afname|Export|Invoeding|Teruglevering|Teruglever|Injectie)\b/i);
       var uitvoer=richting&&/^(Export|Invoeding|Teruglevering|Teruglever|Injectie)$/i.test(richting[1]);
       var kaal=richting&&geldigeRij?rij[uitvoer?'ke':'ki']:null;
-      var bekend=Number.isFinite(kaal),prijs=bekend?actueelEuro(actueelAllin(kaal,!!uitvoer)):'prijs volgt (all-in)';
+      var bekend=Number.isFinite(kaal),prijs=bekend?actueelEuro(actueelAllin(kaal,!!uitvoer,rij.start)):'prijs volgt (all-in)';
       // 6.8.3: door de plugin ingevulde EPEX-prijs herkenbaar maken.
       var stekker=bekend&&!uitvoer&&!!rij&&!!rij.epexInjectie;
       var markt=rij&&rij[uitvoer?'marktExport':'marktImport'];
       details.push((richting?(uitvoer?'Export':'Import'):'Prijs')+(markt?' · '+markt:'')+': '+prijs+(bekend?'/kWh':'')+
         (bekend&&!uitvoer&&rij.splitImport?' · dynamische prijs voor de afname tot het plan ('+(rij.splitImport.planW/4000).toLocaleString('nl-NL',{maximumFractionDigits:2})+' kWh); meer afname telt tegen de '+(rij.splitImport.soort==='afrr'?'aFRR-prijs':'onbalansprijs')+
-            (Number.isFinite(rij.splitImport.boven)?' van '+actueelEuro(actueelAllin(rij.splitImport.boven,false))+'/kWh':', die nog volgt'):
+            (Number.isFinite(rij.splitImport.boven)?' van '+actueelEuro(actueelAllin(rij.splitImport.boven,false,rij.start))+'/kWh':', die nog volgt'):
           bekend&&(!uitvoer&&rij.gemengdImport)?' · indicatief ongewogen gemiddelde van dynamisch en aFRR':
           bekend&&(rij[uitvoer?'historischExport':'historischImport']||deel.indexOf('≈')!==-1)?' · indicatief / laatst bekende bronprijs':''));
       if(stekker)details[details.length-1]+=' · EPEX-prijs ingevuld door de plugin 🔌';
@@ -4205,7 +4285,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       var label=actueelMaakPrijsLabel(bronTekst,actueelHuidigeRij());
       if(label.matched){
         nieuwTekst=label.text;
-        nieuwTitel='All-in per kWh: inclusief btw en leverkosten; energiebelasting volgens de instellingen.\n'+label.details.join('\n');
+        nieuwTitel='All-in per kWh: inclusief btw en leverkosten; energiebelasting volgens de instellingen.'+(beJaarRegels(beJaarOp()).oud?'':' Teruglevering vanaf 2027 zonder btw en energiebelasting.')+'\n'+label.details.join('\n');
       }
     }
     actueelSchemaBronnen.set(e,{sourceText:bronTekst,sourceTitle:bronTitel,text:nieuwTekst,title:nieuwTitel});
@@ -4349,7 +4429,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       'be-actueel-mobiel-css';
 
     stijl.textContent =
-      "#be-actueel-resultaat { flex-wrap:wrap; row-gap:8px!important; }\n.be-dag-label { font-size:10px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:#9274bb; background:rgba(107,63,160,.06); border-radius:6px; padding:4px 7px; }\n.be-dag-saldo { font-size:16px; font-weight:700; white-space:nowrap; }\n.be-dag-info { position:relative; min-width:0; color:#6c757d; font-size:11px; }\n.be-dag-info summary { cursor:pointer; list-style:none; white-space:normal; line-height:1.5; border-radius:4px; }\n.be-dag-info summary::-webkit-details-marker { display:none; }\n.be-dag-info summary:focus-visible { outline:2px solid #9274bb; outline-offset:4px; }\n.be-dag-info-icoon { color:#9274bb; margin-left:3px; }\n.be-dag-popup { display:none; position:absolute; top:100%; right:0; z-index:1000; width:370px; max-width:calc(100vw - 48px); padding:14px 16px; background:#fff; color:#302c36; border:1px solid #e6ddef; border-radius:10px; box-shadow:0 6px 22px #30203a24; white-space:normal; text-align:left; }\n.be-dag-info[open]>.be-dag-popup { display:block; }\n@media(hover:hover) and (pointer:fine) { .be-dag-info:not([data-dismissed]):hover>.be-dag-popup { display:block; } }\n.be-dag-popup-kop { font-size:11px; font-weight:600; color:#9274bb; margin-bottom:10px; }\n.be-dag-tabel { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:5px 14px; align-items:baseline; font-size:12px; font-variant-numeric:tabular-nums; }\n.be-dag-midden { text-align:right; white-space:nowrap; color:#6c757d; }\n.be-dag-eind { text-align:right; white-space:nowrap; font-weight:600; }\n.be-dag-sub { color:#6c757d; font-weight:400; }\n.be-dag-naam.be-dag-sub { padding-left:12px; }\n.be-dag-kop2 { margin-top:8px; padding-top:10px; border-top:1px solid #e6ddef; color:#6b3fa0; }\n.be-dag-tabel>.be-dag-popup-kop { grid-column:1/-1; margin-bottom:3px; }\n.be-dag-som { font-weight:700; }\n.be-dag-onvolledig { font-size:10px; color:#6c757d; }\n.be-dag-info summary>span { margin-right:8px; }\n.be-dag-accu { margin-left:4px; }\n.be-dag-oordeel { font-size:12px; font-weight:600; color:#302c36; }\n.be-dag-oordeel[data-schatting] span { color:#6c757d!important; }\n.be-dag-wacht { color:#6c757d; font-weight:400; }\n.be-dag-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }\n.be-dag-uitleg { display:block; font-size:12px; line-height:1.45; color:#6c757d; margin-top:6px; }\n.be-dag-links { display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:8px; font-size:12px; }\n.be-dag-links a { color:#6b3fa0; font-weight:600; }\n@media(max-width:700px) {\n  #be-actueel-resultaat { white-space:normal!important; width:100%; }\n  #be-actueel-resultaat .be-dag-info { flex:1 1 100%; }\n  .be-dag-popup { position:static; width:auto; max-width:none; margin-top:8px; box-shadow:none; }\n}\n" +
+      "#be-actueel-resultaat { flex-wrap:wrap; row-gap:8px!important; }\n.be-dag-label { font-size:10px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:#9274bb; background:rgba(107,63,160,.06); border-radius:6px; padding:4px 7px; }\n.be-dag-saldo { font-size:16px; font-weight:700; white-space:nowrap; }\n.be-dag-info { position:relative; min-width:0; color:#6c757d; font-size:11px; }\n.be-dag-info summary { cursor:pointer; list-style:none; white-space:normal; line-height:1.5; border-radius:4px; }\n.be-dag-info summary::-webkit-details-marker { display:none; }\n.be-dag-info summary:focus-visible { outline:2px solid #9274bb; outline-offset:4px; }\n.be-dag-info-icoon { color:#9274bb; margin-left:3px; }\n.be-dag-popup { display:none; position:absolute; top:100%; right:0; z-index:1000; width:430px; max-width:calc(100vw - 48px); padding:14px 16px; background:#fff; color:#302c36; border:1px solid #e6ddef; border-radius:10px; box-shadow:0 6px 22px #30203a24; white-space:normal; text-align:left; }\n.be-dag-info[open]>.be-dag-popup { display:block; }\n@media(hover:hover) and (pointer:fine) { .be-dag-info:not([data-dismissed]):hover>.be-dag-popup { display:block; } }\n.be-dag-popup-kop { font-size:11px; font-weight:600; color:#9274bb; margin-bottom:10px; }\n.be-dag-tabel { display:grid; grid-template-columns:minmax(8.5em,1fr) minmax(0,auto) auto; gap:5px 14px; align-items:baseline; font-size:12px; font-variant-numeric:tabular-nums; }\n.be-dag-midden { text-align:right; white-space:normal; color:#6c757d; }\n@supports selector(:has(*)) {\n  .be-dag-midden:empty, .be-dag-midden:not(:empty) + .be-dag-eind:empty { display:none; }\n  .be-dag-naam:has(+ .be-dag-midden:empty) { grid-column:1/3; }\n  .be-dag-midden:not(:empty):has(+ .be-dag-eind:empty) { grid-column:2/-1; }\n}\n.be-dag-eind { text-align:right; white-space:nowrap; font-weight:600; }\n.be-dag-sub { color:#6c757d; font-weight:400; }\n.be-dag-naam.be-dag-sub { padding-left:12px; }\n.be-dag-kop2 { margin-top:8px; padding-top:10px; border-top:1px solid #e6ddef; color:#6b3fa0; }\n.be-dag-tabel>.be-dag-popup-kop { grid-column:1/-1; margin-bottom:3px; }\n.be-dag-som { font-weight:700; }\n.be-dag-onvolledig { font-size:10px; color:#6c757d; }\n.be-dag-info summary>span { margin-right:8px; }\n.be-dag-accu { margin-left:4px; }\n.be-dag-oordeel { font-size:12px; font-weight:600; color:#302c36; }\n.be-dag-oordeel[data-schatting] span { color:#6c757d!important; }\n.be-dag-wacht { color:#6c757d; font-weight:400; }\n.be-dag-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }\n.be-dag-uitleg { display:block; font-size:12px; line-height:1.45; color:#6c757d; margin-top:6px; }\n.be-dag-links { display:flex; flex-wrap:wrap; gap:6px 16px; margin-top:8px; font-size:12px; }\n.be-dag-links a { color:#6b3fa0; font-weight:600; }\n@media(max-width:700px) {\n  #be-actueel-resultaat { white-space:normal!important; width:100%; }\n  #be-actueel-resultaat .be-dag-info { flex:1 1 100%; }\n  .be-dag-popup { position:static; width:auto; max-width:none; margin-top:8px; box-shadow:none; }\n  .be-dag-tabel { grid-template-columns:minmax(0,1fr) auto; grid-auto-flow:row dense; }\n  .be-dag-naam { grid-column:1; }\n  .be-dag-eind { grid-column:2; }\n  .be-dag-midden { grid-column:1/-1; text-align:left; font-size:11px; margin-top:-4px; }\n  .be-dag-midden.be-dag-sub { padding-left:12px; }\n  @supports selector(:has(*)) {\n    .be-dag-naam:has(+ .be-dag-midden:empty) { grid-column:1; }\n    .be-dag-midden:not(:empty):has(+ .be-dag-eind:empty) { grid-column:1/-1; }\n    .be-dag-midden:not(:empty) + .be-dag-eind:empty { display:block; }\n  }\n}\n" +
       '@media (max-width: 700px) and (orientation: portrait){' +
         '#be-actueel-bedieningsrij{' +
           'display:flex!important;' +
@@ -4734,13 +4814,19 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       );
     }
 
-  var ACTUEEL_NOOT_ALLIN =
-    'All-in prijzen per kWh: ' +
-    'kale prijs × 1,21, ' +
-    'plus € 0,02 leverkosten en ' +
-    '€ 0,11085 energiebelasting incl. btw. ' +
-    'Lopende kwartieren (ISP) zijn een schatting ' +
-    'en worden ongeveer twee minuten na afloop vastgesteld.';
+  // 7.9: de voetnoot noemt de energiebelasting waarmee nu wordt gerekend (beJaarRegels: het jaar, of het tarief uit
+  // Financieel) en vanaf 2027 ook hoe teruglevering telt. Eerder stond hier vast € 0,11085, het tarief van 2026
+  // (controle 22-12-2026).
+  function actueelNootAllin() {
+    var j = beJaarRegels(beJaarOp()), eb = j.ebBtw.toLocaleString('nl-NL', { minimumFractionDigits: 5, maximumFractionDigits: 5 });
+    return 'All-in prijzen per kWh: ' +
+      (j.oud ? '' : 'afname is de ') + 'kale prijs × 1,21, ' +
+      'plus € 0,02 leverkosten en ' +
+      '€ ' + eb + ' energiebelasting incl. btw' +
+      (j.oud ? '. ' : '; teruglevering is de kale prijs min € ' + (OPSLAG / BTW).toLocaleString('nl-NL', { minimumFractionDigits: 4, maximumFractionDigits: 4 }) + ' leverkosten, zonder btw en zonder energiebelasting (er wordt niet meer gesaldeerd). ') +
+      'Lopende kwartieren (ISP) zijn een schatting ' +
+      'en worden ongeveer twee minuten na afloop vastgesteld.';
+  }
 
   var ACTUEEL_NOOT_KAAL =
     'Kale prijzen per kWh: ' +
@@ -4765,7 +4851,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
 
     var tekst =
       actueelAan
-        ? ACTUEEL_NOOT_ALLIN
+        ? actueelNootAllin()
         : ACTUEEL_NOOT_KAAL;
 
     if (
@@ -4869,7 +4955,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       var balansPrijs = exp ? kaal * BTW - OPSLAG : kaal * BTW + OPSLAG;
       if (exp) uit.verkoopEur += -energie * balansPrijs;
       else uit.inkoopEur += energie * balansPrijs;
-      var bedrag = -energie * (actueelAan ? actueelAllin(kaal, exp) : kaal);
+      var bedrag = -energie * (actueelAan ? actueelAllin(kaal, exp, slot) : kaal);
       var groep = slot >= huidigStart ? 'huidig'
         : slot + kwartier <= nu - 20 * 60 * 1000 ? 'ouder' : 'recent';
       uit[groep] += bedrag;
@@ -4988,7 +5074,12 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   var BE_DAGTEGEL_DREMPEL = 0.1;
   // punten: netstroom [{x, y}] in watt, oplopend. rijen: metingen [{t, po, bo}] oplopend (bo = accu, + is ontladen).
   // prijsVan(kwartierstart) geeft {ki, ke} kaal of null. Geeft kale uitkomsten; accu is invoer voor beDagTegelsVerlies.
-  function beDagTegelsReken(punten, rijen, prijsVan, vanaf, tot) {
+  // 7.9: regelsVan(kwartierstart) geeft de regels van het jaar van dat kwartier (beJaarRegels). Dan komt er ook
+  // uit.allin: dezelfde uitkomsten all-in, per kwartier omgerekend. In een venster over de jaarwisseling is all-in
+  // geen vaste omrekening meer (2026 met saldering, 2027 zonder), dus gemiddelden en uitersten worden apart berekend.
+  // allin.corr = {eb, factor}: de energiebelasting per ingekochte kWh (gemiddeld over alle afname) die onder de
+  // correctie thuisbatterij valt, voor "Inkoopprijs verkochte stroom".
+  function beDagTegelsReken(punten, rijen, prijsVan, vanaf, tot, regelsVan) {
     var KW = 900000, perKw = new Map(), gemeten = 0;
     function eindig(v) { return typeof v === 'number' && Number.isFinite(v); }
     function kw(t) {
@@ -5018,27 +5109,32 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         if (e > 0) o.imp += e; else o.exp -= e;
       }
     }
-    var imp = [], exp = [], uit = { vanaf: vanaf, tot: tot, gemetenMs: gemeten, importKwh: 0, exportKwh: 0, importZonderPrijs: 0, exportZonderPrijs: 0 };
+    var imp = [], exp = [], uit = { vanaf: vanaf, tot: tot, gemetenMs: gemeten, importKwh: 0, exportKwh: 0, importZonderPrijs: 0, exportZonderPrijs: 0 }, opslagAllin = 0;
     perKw.forEach(function (o) {
       var p = prijsVan(o.start);
       uit.importKwh += o.imp; uit.exportKwh += o.exp;
-      if (o.imp > 0) { if (p && eindig(p.ki)) imp.push({ kwh: o.imp, prijs: p.ki }); else uit.importZonderPrijs += o.imp; }
-      if (o.exp > 0) { if (p && eindig(p.ke)) exp.push({ kwh: o.exp, prijs: p.ke }); else uit.exportZonderPrijs += o.exp; }
+      var j = regelsVan ? regelsVan(o.start) : null;
+      // De opslag van Balans zoals beAllin hem rekent: incl. btw, vanaf 2027 op teruglevering zonder btw.
+      opslagAllin += o.imp * OPSLAG + o.exp * (!j || j.oud ? OPSLAG : OPSLAG / BTW);
+      if (o.imp > 0) { if (p && eindig(p.ki)) imp.push({ kwh: o.imp, prijs: p.ki, allin: j ? beAllin(p.ki, false, j) : null, j: j }); else uit.importZonderPrijs += o.imp; }
+      if (o.exp > 0) { if (p && eindig(p.ke)) exp.push({ kwh: o.exp, prijs: p.ke, allin: j ? beAllin(p.ke, true, j) : null, j: j }); else uit.exportZonderPrijs += o.exp; }
     });
     function som(lijst) { return lijst.reduce(function (s, v) { return s + v.kwh; }, 0); }
-    function gemiddeld(lijst) {
+    function gemiddeld(lijst, veld) {
       var kwh = som(lijst);
-      return kwh > 0 ? lijst.reduce(function (s, v) { return s + v.kwh * v.prijs; }, 0) / kwh : null;
+      return kwh > 0 ? lijst.reduce(function (s, v) { return s + v.kwh * v[veld || 'prijs']; }, 0) / kwh : null;
     }
     // De laagste of hoogste prijs van de kwartieren met minstens BE_DAGTEGEL_DREMPEL kWh, en de kWh van de
     // kwartieren met precies die prijs (meestal één).
-    function uiterste(lijst, hoogste) {
-      var groot = lijst.filter(function (v) { return v.kwh >= BE_DAGTEGEL_DREMPEL; }), prijzen = groot.map(function (v) { return v.prijs; });
+    function uiterste(lijst, hoogste, veld) {
+      veld = veld || 'prijs';
+      var groot = lijst.filter(function (v) { return v.kwh >= BE_DAGTEGEL_DREMPEL; }), prijzen = groot.map(function (v) { return v[veld]; });
       if (!groot.length) return { prijs: null, kwh: null };
       var p = hoogste ? Math.max.apply(null, prijzen) : Math.min.apply(null, prijzen);
-      return { prijs: p, kwh: som(groot.filter(function (v) { return v.prijs === p; })) };
+      return { prijs: p, kwh: som(groot.filter(function (v) { return v[veld] === p; })) };
     }
     var impKwh = som(imp), expKwh = som(exp);
+    uit.opslag = { kaal: (uit.importKwh + uit.exportKwh) * OPSLAG / BTW, allin: regelsVan ? opslagAllin : null };
     uit.geprijsdeImportKwh = impKwh; uit.geprijsdeExportKwh = expKwh;
     uit.gemImport = gemiddeld(imp); uit.gemExport = gemiddeld(exp);
     var laagste = uiterste(imp, false), hoogste = uiterste(exp, true);
@@ -5047,20 +5143,34 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     // Accu: wat hij laadde en wat dat kostte. Laden uit het net telt tegen de inkoopprijs van dat kwartier, laden
     // uit zon tegen de exportprijs (dat had de zon anders opgebracht). Per paar metingen, met het gemiddelde van
     // beide; sommen in kWh en in kWh × kale prijs, zodat het tonen kan omrekenen.
-    var acc = { laadKwh: 0, netLaad: 0, netLaadEur: 0, zonLaad: 0, zonLaadEur: 0, ms: 0 };
+    var acc = { laadKwh: 0, ontKwh: 0, netLaad: 0, netLaadEur: 0, zonLaad: 0, zonLaadEur: 0, ms: 0, netLaadAllin: regelsVan ? 0 : null, zonLaadAllin: regelsVan ? 0 : null };
+    // Het gemiddelde vermogen boven nul (plus) en onder nul (min, als positief getal) van een lijn van a naar b watt.
+    function delen(a, b) {
+      if (a * b >= 0) { var g = (a + b) / 2; return { plus: g > 0 ? g : 0, min: g < 0 ? -g : 0 }; }
+      var f = Math.abs(a) / (Math.abs(a) + Math.abs(b)), eerst = Math.abs(a) * f / 2, dan = Math.abs(b) * (1 - f) / 2;
+      return a > 0 ? { plus: eerst, min: dan } : { plus: dan, min: eerst };
+    }
     for (i = 1; i < rijen.length; i++) {
       var p0 = rijen[i - 1], p1 = rijen[i], dt = p1.t - p0.t;
       if (dt <= 0 || dt > 300000 || !eindig(p0.bo) || !eindig(p1.bo) || !eindig(p0.po) || !eindig(p1.po)) continue;
       var links = Math.max(p0.t, vanaf), rechts = Math.min(p1.t, tot);
       if (rechts <= links) continue;
-      var uur = (rechts - links) / 3600000000, laad = Math.max(0, -(p0.bo + p1.bo) / 2) * uur, af = Math.max(0, (p0.po + p1.po) / 2) * uur;
-      acc.ms += rechts - links; acc.laadKwh += laad;
+      // 7.9: wisselt het teken binnen het paar, dan tellen beide delen (zoals actueelTelDagEnergie en beOvVandaag); het
+      // gemiddelde van het paar liet ze tegen elkaar wegvallen (controle 22-12-2026).
+      var uur = (rechts - links) / 3600000000, accuDeel = delen(p0.bo, p1.bo), laad = accuDeel.min * uur, af = delen(p0.po, p1.po).plus * uur;
+      acc.ms += rechts - links; acc.laadKwh += laad; acc.ontKwh += accuDeel.plus * uur;
       if (!laad) continue;
-      var pr = prijsVan(Math.floor((links + rechts) / 2 / KW) * KW), uitNet = Math.min(laad, af), uitZon = laad - uitNet;
-      if (uitNet > 0 && pr && eindig(pr.ki)) { acc.netLaad += uitNet; acc.netLaadEur += uitNet * pr.ki; }
-      if (uitZon > 0 && pr && eindig(pr.ke)) { acc.zonLaad += uitZon; acc.zonLaadEur += uitZon * pr.ke; }
+      var slotLaad = Math.floor((links + rechts) / 2 / KW) * KW, pr = prijsVan(slotLaad), uitNet = Math.min(laad, af), uitZon = laad - uitNet, jl = regelsVan ? regelsVan(slotLaad) : null;
+      if (uitNet > 0 && pr && eindig(pr.ki)) { acc.netLaad += uitNet; acc.netLaadEur += uitNet * pr.ki; if (jl) acc.netLaadAllin += uitNet * beAllin(pr.ki, false, jl); }
+      if (uitZon > 0 && pr && eindig(pr.ke)) { acc.zonLaad += uitZon; acc.zonLaadEur += uitZon * pr.ke; if (jl) acc.zonLaadAllin += uitZon * beAllin(pr.ke, true, jl); }
     }
     uit.accu = acc;
+    if (regelsVan) {
+      var la = uiterste(imp, false, 'allin'), ha = uiterste(exp, true, 'allin'), ebCorr = 0, factor = null;
+      imp.forEach(function (v) { if (v.j && !v.j.oud && v.j.correctie) { ebCorr += v.kwh * v.j.ebBtw; factor = v.j.factor; } });
+      uit.allin = { gemImport: gemiddeld(imp, 'allin'), gemExport: gemiddeld(exp, 'allin'), laagsteImport: la.prijs, laagsteImportKwh: la.kwh, hoogsteExport: ha.prijs, hoogsteExportKwh: ha.kwh,
+        corr: factor !== null && impKwh > 0 ? { eb: ebCorr / impKwh, factor: factor } : null };
+    }
     var duur24 = tot - vanaf, verkeer = uit.importKwh + uit.exportKwh;
     uit.volledig = duur24 > 0 && gemeten >= 0.9 * duur24 && uit.importZonderPrijs + uit.exportZonderPrijs <= 0.1 * Math.max(verkeer, 0.1);
     return uit;
@@ -5072,21 +5182,36 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   }
   /* De tegel "Verliezen" (verzoek van de beheerder, 16-12-2026): het omvormerverlies van de afgelopen 24 uur in kWh
    * en in euro.
-   * - Verlies in kWh: (100% − rendement) van wat de accu in de 24 uur laadde, zoals de regel "Omvormerverlies" van
-   *   7.7 (rte uit "Tarieven en verliezen", standaard 85%).
-   * - Kosten: die kWh × de gemiddelde laadprijs (wat het laden per kWh kostte, zie beDagTegelsReken). De popup van
-   *   "Resultaat vandaag" rekent met de gemiddelde inkoopprijs van alle afname; de laadprijs is lager als de accu
-   *   in de goedkope kwartieren laadt.
+   * - Verlies in kWh (sinds 7.9): wat er in de 24 uur bij het laden verloren ging, wat bij het ontladen, en het
+   *   stilstandsverbruik (beVerliesDelen). Tot 7.9: (100% − rendement) van wat de accu laadde.
+   * - Kosten: laden en ontladen × de gemiddelde laadprijs (wat het laden per kWh kostte, zie beDagTegelsReken),
+   *   stilstand × de gemiddelde inkoopprijs. De popup van "Resultaat vandaag" gaat over vandaag sinds middernacht en
+   *   rekent alles tegen de gemiddelde inkoopprijs van de regel Import; de laadprijs is lager als de accu in de
+   *   goedkope kwartieren laadt.
    * Een eerste versie toonde ook wat de handel opbracht en wat er netto overbleef; de beheerder vond die regel niet
    * te begrijpen en liet hem weghalen (16-12-2026).
-   * Geeft null als er te weinig geladen is of meer dan een tiende van het laden geen prijs heeft. */
-  function beDagTegelsVerlies(acc, rte, aan) {
-    if (!acc || !(acc.laadKwh >= 0.05)) return null;
-    var laadGeprijsd = acc.netLaad + acc.zonLaad;
-    if (!(laadGeprijsd >= 0.9 * acc.laadKwh)) return null;
-    var laadEur = beDagTegelsBedrag(acc.netLaadEur, acc.netLaad, false, aan) + beDagTegelsBedrag(acc.zonLaadEur, acc.zonLaad, true, aan);
-    var laadprijs = laadEur / laadGeprijsd, kwh = (1 - rte) * acc.laadKwh;
-    return { pct: Math.round((1 - rte) * 1000) / 10, laadKwh: acc.laadKwh, kwh: kwh, laadprijs: laadprijs, eur: kwh * laadprijs };
+   * Geeft null als er niets verloren ging, een prijs ontbreekt of meer dan een tiende van het laden geen prijs heeft. */
+  // 7.9: in drie delen (beVerliesDelen): wat er in deze 24 uur bij het laden verloren ging, wat bij het ontladen, en
+  // het stilstandsverbruik. model = beOvVerliesModel; inkoopprijs = de gemiddelde inkoopprijs zoals de tegel ernaast
+  // hem toont. Laad- en ontlaadverlies tellen tegen de gemiddelde laadprijs (die stroom is ingekocht of had als
+  // zonnestroom iets opgebracht); is er in de 24 uur niet geladen, dan tegen de gemiddelde inkoopprijs. Stilstand
+  // telt tegen de gemiddelde inkoopprijs. Zonder een van beide prijzen geen bedrag.
+  function beDagTegelsVerlies(acc, model, aan, inkoopprijs) {
+    if (!acc || !(acc.ms > 0)) return null;
+    var delen = beVerliesDelen(acc.laadKwh, acc.ontKwh || 0, acc.ms / 3600000, model);
+    if (!(delen.kwh >= 0.05)) return null;
+    var laadGeprijsd = acc.netLaad + acc.zonLaad, laadprijs = null;
+    if (acc.laadKwh >= 0.05) {
+      if (!(laadGeprijsd >= 0.9 * acc.laadKwh)) return null;
+      var perKwartier = aan && typeof acc.netLaadAllin === 'number' && typeof acc.zonLaadAllin === 'number';
+      var laadEur = perKwartier ? acc.netLaadAllin + acc.zonLaadAllin : beDagTegelsBedrag(acc.netLaadEur, acc.netLaad, false, aan) + beDagTegelsBedrag(acc.zonLaadEur, acc.zonLaad, true, aan);
+      laadprijs = laadEur / laadGeprijsd;
+    }
+    var inkoop = typeof inkoopprijs === 'number' && Number.isFinite(inkoopprijs) ? inkoopprijs : null;
+    var pAccu = laadprijs !== null ? laadprijs : inkoop, pStil = inkoop !== null ? inkoop : laadprijs;
+    if (pAccu === null || pStil === null) return null;
+    return { delen: delen, laadKwh: acc.laadKwh, ontKwh: acc.ontKwh || 0, kwh: delen.kwh, laadprijs: laadprijs, prijsAccu: pAccu, prijsStil: pStil,
+      eurLaad: delen.laad * pAccu, eurOnt: delen.ont * pAccu, eurStil: delen.stil * pStil, eur: (delen.laad + delen.ont) * pAccu + delen.stil * pStil };
   }
   /* De tegel "Inkoopprijs verkochte stroom" (keuze van de beheerder, 17-12-2026). Balans toont daar de prijs van
    * de goedkoopste ingekochte kWh ter grootte van de export (veld cheapestImportForExport; nagerekend op 16-12-2026:
@@ -5098,9 +5223,13 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
    * inkoopprijs is de gemiddelde inkoopprijs in de getoonde tariefstand. Geeft null zonder export of prijs.
    * Aanname: de verkochte stroom kwam uit de accu. Stroom die de zon rechtstreeks teruglevert is niet ingekocht;
    * op een dag met veel zon zegt de tegel daar dus niets over. */
-  function beDagTegelsVerkocht(inkoopprijs, exportKwh, rte) {
+  // 7.9: corr = {eb, factor} (alleen all-in, vanaf 2027 met de correctie thuisbatterij aan): over stroom uit het net
+  // die via de accu weer wordt verkocht, valt de energiebelasting weg, tot factor × de verkochte kWh. Per ingekochte kWh
+  // is dat k × eb met k = min(factor × rendement, 1), zoals bij de spread voor quitte. eraf = dat bedrag.
+  function beDagTegelsVerkocht(inkoopprijs, exportKwh, rte, corr) {
     if (typeof inkoopprijs !== 'number' || !Number.isFinite(inkoopprijs) || !(exportKwh > 0) || !(rte > 0)) return null;
-    return { prijs: inkoopprijs / rte, verkochtKwh: exportKwh, ingekochtKwh: exportKwh / rte, inkoopprijs: inkoopprijs, perKwh: 1 / rte };
+    var eraf = corr && corr.eb > 0 ? Math.min(corr.factor * rte, 1) * corr.eb : 0;
+    return { prijs: (inkoopprijs - eraf) / rte, verkochtKwh: exportKwh, ingekochtKwh: exportKwh / rte, inkoopprijs: inkoopprijs, perKwh: 1 / rte, eraf: eraf };
   }
   /* De tegel "Handelswinst" (verzoek van de beheerder, 17-12-2026): wat de verkochte stroom opbracht min wat hij
    * kostte. Verkochte kWh × (gemiddelde exportprijs − inkoopprijs verkochte stroom), beide zoals de tegels ernaast
@@ -5114,7 +5243,51 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     if (!verkocht || typeof exportprijs !== 'number' || !Number.isFinite(exportprijs)) return null;
     return { eur: verkocht.verkochtKwh * (exportprijs - verkocht.prijs), kwh: verkocht.verkochtKwh, exportprijs: exportprijs, inkoopprijs: verkocht.prijs };
   }
-  var beDagTegels = { uit: null, op: 0, poging: 0, bezig: false, balans: null, snel: 0, snelKeer: 0, snelBezig: false };
+  /* 7.9: tegel "Opslag Balans" (idee van de beheerder, 22-12-2026): wat Balans in de 24 uur per kWh rekende, de
+   * opslag van € 0,02 (incl. btw) op alle afname en alle teruglevering, ook van kwartieren zonder prijs. u = de
+   * uitkomst van beDagTegelsReken. All-in het bedrag zoals het in de all-in prijzen zit (beAllin: vanaf 2027 op
+   * teruglevering zonder btw), kaal zonder btw. Het is geen extra post: all-in zit het al in de prijzen van de
+   * andere tegels. Geeft null zonder verkeer. */
+  function beDagTegelsOpslag(u, aan) {
+    if (!u || !u.opslag) return null;
+    var kwh = u.importKwh + u.exportKwh;
+    if (!(kwh >= 0.05)) return null;
+    var eur = !aan ? u.opslag.kaal : u.opslag.allin !== null ? u.opslag.allin : u.importKwh * OPSLAG + u.exportKwh * (beJaarRegels(beJaarOp()).oud ? OPSLAG : OPSLAG / BTW);
+    return { eur: eur, kwh: kwh, importKwh: u.importKwh, exportKwh: u.exportKwh };
+  }
+  var beDagTegels = { uit: null, uitKlant: null, op: 0, poging: 0, bezig: false, balans: null, snel: 0, snelKeer: 0, snelBezig: false, vers: false, hersteld: null, planBewaard: null };
+  /* 7.9: de laatste uitkomst staat ook in localStorage (verzoek van de beheerder, 22-12-2026: bij het openen
+   * ontbraken de tegels van de plugin tot de metingen binnen waren). Een volgende pagina toont die meteen:
+   * de tegels als de 24 uur hooguit BE_DAGTEGEL_OUD geleden eindigden, "Gemiste handel" (alleen de teksten van de
+   * tegel) als dat venster hooguit een uur oud is, zoals de tegel zelf ook een uitkomst van een uur oud laat staan.
+   * Alleen voor dezelfde installatie en dezelfde instellingen; de verse uitkomst vervangt hem. */
+  var BE_DAGTEGEL_BEWAAR = 'be_dagtegels_v1';
+  function beDagTegelsInstel() { return JSON.stringify([beOvSettings.compare, beOvSettings.rates]); }
+  function beDagTegelsBewaar(klant) {
+    var u = beDagTegels.uit, pl = beDagTegels.plan, o = { klant: klant, instel: beDagTegelsInstel(), uit: u && u.volledig && beDagTegels.uitKlant === klant ? u : null, plan: null };
+    if (pl && pl.klant === klant && pl.res.ok && pl.res.volledig && !beOptVensterWacht(pl.res)) o.plan = { tot: pl.res.venster.tot, tegel: beDagTegelsGemist(pl.res) };
+    // Nog geen volledig nieuw plan: de bewaarde tegel blijft bewaard zolang hij te tonen is.
+    else if (beDagTegelsPlanOud(klant)) o.plan = { tot: beDagTegels.planBewaard.tot, tegel: beDagTegels.planBewaard.tegel };
+    try { localStorage.setItem(BE_DAGTEGEL_BEWAAR, JSON.stringify(o)); } catch (_) {}
+  }
+  // De tegel "Gemiste handel" van de vorige pagina, zolang die geldt (zelfde installatie en instellingen, hooguit een uur oud).
+  function beDagTegelsPlanOud(klant) {
+    var b = beDagTegels.planBewaard;
+    return b && b.klant === klant && Date.now() - b.tot < 3600000 && b.instel === beDagTegelsInstel() ? b.tegel : null;
+  }
+  function beDagTegelsHerstel(klant) {
+    // De uitkomst hoort bij één installatie. KLANT begint op de nieuwe route als de laatst bekeken installatie en wordt
+    // daarna pas gecorrigeerd: zonder deze regel bleef de uitkomst van de vorige staan en werd die onder de nieuwe bewaard
+    // (review 22-12-2026).
+    if (beDagTegels.uit && beDagTegels.uitKlant && beDagTegels.uitKlant !== klant) { beDagTegels.uit = null; beDagTegels.uitKlant = null; beDagTegels.op = 0; beDagTegels.vers = false; beDagTegels.snelKeer = 0; }
+    if (beDagTegels.hersteld === klant) return;
+    beDagTegels.hersteld = klant;
+    var o = null, nu = Date.now();
+    try { o = JSON.parse(localStorage.getItem(BE_DAGTEGEL_BEWAAR) || 'null'); } catch (_) {}
+    if (!o || o.klant !== klant || o.instel !== beDagTegelsInstel()) return;
+    if (!beDagTegels.uit && o.uit && o.uit.volledig && o.uit.opslag && nu >= o.uit.tot && nu - o.uit.tot <= BE_DAGTEGEL_OUD) { beDagTegels.uit = o.uit; beDagTegels.uitKlant = klant; beDagTegels.op = nu; }
+    if (o.plan && o.plan.tegel && nu >= o.plan.tot && nu - o.plan.tot < 3600000) beDagTegels.planBewaard = { klant: klant, instel: o.instel, tot: o.plan.tot, tegel: o.plan.tegel };
+  }
   var BE_DAGTEGEL_OUD = 900000;   // zo oud mag het eind van de bewaarde metingen zijn voor een eerste, snelle uitkomst
   // Voor controle in de console: de kale uitkomst van de laatste berekening en wat Balans meldde.
   window.BEDagTegels = { status: function () {
@@ -5144,6 +5317,8 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       // De inhoud van een dichte details is met opmaak alleen niet te tonen; de bediening hieronder zet hem open.
       stijl.textContent = '#current-day-prices [data-be-dp-weg]{display:none!important}' +
         '#current-day-prices [data-be-dp-vol]:empty{display:none}' +
+        // Balans zet de waarde onderin de tegel; breekt in één tegel de tekst af, dan staan de waarden van die rij ongelijk.
+        '#current-day-prices .current-day-price-values>div{justify-content:flex-start}' +
         '#current-day-prices [data-be-dp-stand]{margin-inline-start:.4em;font-size:.8em;font-weight:500;opacity:.7}' +
         '#current-day-prices .be-dp-info{display:inline-block;position:relative;margin-inline-start:.1em;font-size:13px;font-weight:400;line-height:1.2;vertical-align:baseline}' +
         '#current-day-prices .be-dp-info summary{display:inline-block;padding:1px 5px;cursor:pointer;list-style:none;color:#9274bb;border-radius:4px}' +
@@ -5222,7 +5397,9 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       if (!w) { w = document.createElement('span'); w.setAttribute('data-be-dp-w', ''); eigen.textContent = ''; eigen.appendChild(w); }
       return w;
     }
-    var stand = aan ? 'All-in: incl. btw, opslag van Balans en energiebelasting.' : 'Kaal: zonder btw, opslag en energiebelasting.';
+    // 7.9: vanaf 2027 telt teruglevering all-in zonder btw en energiebelasting (beAllin).
+    var stand = !aan ? 'Kaal: zonder btw, opslag en energiebelasting.' : beJaarRegels(beJaarOp()).oud ? 'All-in: incl. btw, opslag van Balans en energiebelasting.'
+      : 'All-in: afname incl. btw, opslag van Balans en energiebelasting; teruglevering min de opslag, zonder btw en energiebelasting.';
     var herkomst = 'Berekend door de plugin uit de kwartierprijzen en de gemeten netstroom van de afgelopen 24 uur. ';
     // Een tegel van Balans: eigen waarde ernaast, die van Balans verborgen. kaal = eigen uitkomst of null.
     // getoond: kaal staat al in de getoonde tariefstand (dan niet nog eens omrekenen). wacht: zolang de plugin zelf
@@ -5245,6 +5422,11 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       } else if (wacht) {
         tekst = '…';
         tekstUitleg = wacht;
+      } else if (aan && afgerond !== null && beJaarOp(Date.now() - 86400000) !== beJaarOp()) {
+        // 7.9: de 24 uur lopen over de jaarwisseling; Balans' ene afgeronde prijs is niet met de regels van één jaar om te
+        // rekenen (review 22-12-2026: € 0,283 waar per kwartier € 0,369 hoort).
+        tekst = '…';
+        tekstUitleg = 'De afgelopen 24 uur lopen over de jaarwisseling: de plugin rekent per kwartier met de regels van dat jaar zodra zijn eigen metingen en prijzen compleet zijn.';
       } else if (aan && afgerond !== null) {
         tekst = '≈ ' + prijs(afgerond, isExport);
         tekstUitleg = 'Omgerekend uit de prijs van Balans, die op hele centen is afgerond (€ ' + beDagTegelsGetal(afgerond, 2) + ' kaal). De plugin heeft zelf nog geen volledige 24 uur aan metingen en prijzen. ' + stand;
@@ -5301,37 +5483,126 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     // een andere vraag en blijft Balans' cijfer staan.
     var etiket = document.getElementById('matched-price-label');
     var matchExport = !!(balans && balans.matchedDirection === 'export') || !!(etiket && /^Verkoopprijs/.test(etiket.textContent || ''));
-    var verkocht = u && !matchExport && u.gemImport !== null ? beDagTegelsVerkocht(aan ? actueelAllin(u.gemImport, false) : u.gemImport, u.exportKwh, rte) : null;
-    tegel('averageImport', u ? u.gemImport : null, false, u ? u.importKwh : null, 'Gewogen naar kWh.');
-    tegel('averageExport', u ? u.gemExport : null, true, u ? u.exportKwh : null, 'Gewogen naar kWh.');
+    // 7.9: all-in per kwartier omgerekend (u.allin), met de regels van het jaar van elk kwartier; w(veld) is de waarde
+    // in de stand van de schakelaar en al omgerekend (getoond).
+    var A = aan && u && u.allin ? u.allin : null;
+    function w(veld) { return !u ? null : A ? A[veld] : u[veld]; }
+    var verkocht = u && !matchExport && u.gemImport !== null ? beDagTegelsVerkocht(A ? A.gemImport : aan ? actueelAllin(u.gemImport, false) : u.gemImport, u.exportKwh, rte, A ? A.corr : null) : null;
+    tegel('averageImport', w('gemImport'), false, u ? u.importKwh : null, 'Gewogen naar kWh.', !!A);
+    tegel('averageExport', w('gemExport'), true, u ? u.exportKwh : null, 'Gewogen naar kWh.', !!A);
     tegel('matchedPrice', verkocht ? verkocht.prijs : null, matchExport, verkocht ? verkocht.verkochtKwh : null, !verkocht ? '' :
-      'Voor de ' + beDagTegelsGetal(verkocht.verkochtKwh, 2) + ' kWh die je verkocht is meer ingekocht dan er weer uit kwam: bij ' + beDagTegelsGetal(rte * 100, rte * 100 % 1 ? 1 : 0) +
+      'Voor de ' + beDagTegelsGetal(verkocht.verkochtKwh, 2) + ' kWh die je verkocht is meer ingekocht dan er weer uit kwam: bij ' + beOvRteTekst(rte) +
       '% rendement ' + beDagTegelsGetal(verkocht.perKwh, 2) + ' kWh per verkochte kWh, samen ' + beDagTegelsGetal(verkocht.ingekochtKwh, 2) + ' kWh. Tegen de gemiddelde inkoopprijs van ' +
-      actueelEuro(verkocht.inkoopprijs) + ' is dat ' + actueelEuro(verkocht.prijs) + ' per verkochte kWh. Balans telt hier alleen de goedkoopste ingekochte kWh en geen verlies. ' +
+      actueelEuro(verkocht.inkoopprijs) + (verkocht.eraf > 0 ? ', min ' + actueelEuro(verkocht.eraf) + ' energiebelasting die bij een thuisbatterij wordt gecorrigeerd (vanaf 2027),' : '') + ' is dat ' + actueelEuro(verkocht.prijs) + ' per verkochte kWh. Balans telt hier alleen de goedkoopste ingekochte kWh en geen verlies. ' +
       'Het rendement stel je in bij Financieel, "Tarieven en verliezen".', true,
       // Balans' eigen cijfer voor deze tegel (alleen de goedkoopste kWh) wordt niet getoond, ook niet als terugval.
       matchExport ? '' : 'De plugin rekent dit uit zodra hij 24 uur aan metingen en prijzen heeft: de gemiddelde inkoopprijs gedeeld door het rendement. ' +
         'Het cijfer van Balans telt hier alleen de goedkoopste ingekochte kWh en geen verlies.');
-    tegel('highestExport', u ? u.hoogsteExport : null, true, u ? u.hoogsteExportKwh : null, 'De hoogste prijs van de kwartieren met minstens ' + beDagTegelsGetal(BE_DAGTEGEL_DREMPEL, 2) +
-      ' kWh export; tussen haakjes de kWh in het kwartier met die prijs.');
-    tegel('lowestImport', u ? u.laagsteImport : null, false, u ? u.laagsteImportKwh : null, 'De laagste prijs van de kwartieren met minstens ' + beDagTegelsGetal(BE_DAGTEGEL_DREMPEL, 2) +
-      ' kWh afname; tussen haakjes de kWh in het kwartier met die prijs.');
-    var v = u ? beDagTegelsVerlies(u.accu, rte, aan) : null, eur = function (n, d) { return '€ ' + beDagTegelsGetal(n, d); };
-    var verliesBlok = extra('verlies', v ? 'Verliezen (' + beDagTegelsGetal(v.pct, v.pct % 1 ? 1 : 0) + '%)' : '', !v ? null : { waarde: eur(v.eur, 2), klein: '(' + beDagTegelsGetal(v.kwh, 1) + ' kWh)',
-      uitleg: 'Verlies: ' + beDagTegelsGetal(v.pct, 1) + '% van ' + beDagTegelsGetal(v.laadKwh, 1) + ' kWh geladen = ' + beDagTegelsGetal(v.kwh, 1) + ' kWh, × ' +
-        eur(v.laadprijs, 3) + ' gemiddelde laadprijs = ' + eur(v.eur, 2) + '. Laden uit het net telt tegen de inkoopprijs van dat kwartier, laden uit zon tegen de exportprijs. ' +
-        'Het rendement stel je in bij Financieel, "Tarieven en verliezen". ' + stand });
-    var handel = beDagTegelsHandel(u && u.gemExport !== null ? (aan ? actueelAllin(u.gemExport, true) : u.gemExport) : null, verkocht);
-    var handelBlok = extra('handel', 'Handelswinst', !handel ? null : { waarde: beVerliesEuro(handel.eur, 2), klein: '(' + beDagTegelsGetal(handel.kwh, 2) + ' kWh)',
+    tegel('highestExport', w('hoogsteExport'), true, w('hoogsteExportKwh'), 'De hoogste prijs van de kwartieren met minstens ' + beDagTegelsGetal(BE_DAGTEGEL_DREMPEL, 2) +
+      ' kWh export; tussen haakjes de kWh in het kwartier met die prijs.', !!A);
+    tegel('lowestImport', w('laagsteImport'), false, w('laagsteImportKwh'), 'De laagste prijs van de kwartieren met minstens ' + beDagTegelsGetal(BE_DAGTEGEL_DREMPEL, 2) +
+      ' kWh afname; tussen haakjes de kWh in het kwartier met die prijs.', !!A);
+    var modelV = beOvVerliesModel(beOvSettings.compare), eur = function (n, d) { return '€ ' + beDagTegelsGetal(n, d); };
+    // 7.9: zolang er nog geen uitkomst is, staan de tegels van de plugin er al met een wachtteken (ze verschenen
+    // eerst pas als ze klaar waren, en dan versprong het blok).
+    var wacht = u ? null : { waarde: '…', klein: '', uitleg: 'De plugin rekent dit uit zodra hij 24 uur aan metingen en prijzen heeft; meestal binnen een paar seconden na het openen.' };
+    var v = u ? beDagTegelsVerlies(u.accu, modelV, aan, A ? A.gemImport : u.gemImport !== null && aan ? actueelAllin(u.gemImport, false) : u.gemImport) : null;
+    extra('verlies', 'Verliezen', !v ? wacht : { waarde: eur(v.eur, 2), klein: '(' + beDagTegelsGetal(v.kwh, 1) + ' kWh)',
+      uitleg: 'Wat omvormer en accu in deze 24 uur verloren. Laden: ' + beDagTegelsGetal(v.delen.laad, 1) + ' kWh (van ' + beDagTegelsGetal(v.delen.laadAc, 1) + ' kWh uit net en zon kwam ' + beDagTegelsGetal(v.laadKwh, 1) +
+        ' kWh in de accu). Ontladen: ' + beDagTegelsGetal(v.delen.ont, 1) + ' kWh (de accu gaf ' + beDagTegelsGetal(v.ontKwh, 1) + ' kWh af; daarvan kwam ' + beDagTegelsGetal(v.delen.ontAc, 1) +
+        ' kWh als wisselstroom uit de omvormer, de rest is verlies in accu en omvormer). Stilstand: ' + beDagTegelsGetal(v.delen.stil, 1) + ' kWh (' + beDagTegelsGetal(modelV.idle, 0) + ' W × ' + beDagTegelsGetal(v.delen.uren, 0) +
+        ' uur). Samen ' + beDagTegelsGetal(v.kwh, 1) + ' kWh. Laden en ontladen tegen ' + (v.laadprijs !== null ? 'de gemiddelde laadprijs' : 'de gemiddelde inkoopprijs (er is niet geladen)') + ' van ' + eur(v.prijsAccu, 3) +
+        ' = ' + eur(v.eurLaad + v.eurOnt, 2) + '; stilstand tegen de gemiddelde inkoopprijs van ' + eur(v.prijsStil, 3) + ' = ' + eur(v.eurStil, 2) + '. ' +
+        'Het rendement van ' + beOvRteTekst(modelV.rte) + '% (heen en terug, zonder stilstand) is gelijk verdeeld over laden en ontladen; rendement en stilstandsverbruik stel je in bij Financieel, "Tarieven en verliezen". ' + (aan && beJaarRegels(beJaarOp()).correctie ? 'De correctie thuisbatterij is hier niet afgetrokken. ' : '') + stand });
+    var handel = beDagTegelsHandel(u && u.gemExport !== null ? (A ? A.gemExport : aan ? actueelAllin(u.gemExport, true) : u.gemExport) : null, verkocht);
+    var opslag = beDagTegelsOpslag(u, aan);
+    extra('opslag', 'Opslag Balans', !opslag ? wacht : { waarde: eur(opslag.eur, 2), klein: '(' + beDagTegelsGetal(opslag.kwh, 1) + ' kWh)',
+      uitleg: 'Wat Balans in deze 24 uur per kWh rekende: € 0,02 (incl. btw) op alles wat je afnam én op alles wat je teruglevert. ' + beDagTegelsGetal(opslag.importKwh, 1) + ' kWh afname + ' +
+        beDagTegelsGetal(opslag.exportKwh, 1) + ' kWh teruglevering = ' + beDagTegelsGetal(opslag.kwh, 1) + ' kWh, samen ' + eur(opslag.eur, 2) + '. ' +
+        (aan ? 'Het is geen extra post: het zit al in de all-in prijzen van de andere tegels' + (u && u.opslag.allin !== null && Math.abs(u.opslag.allin - opslag.kwh * OPSLAG) > 0.005 ? ' (vanaf 2027 op teruglevering zonder btw)' : '') + '.'
+          : 'Kaal staat het hier zonder btw (€ ' + beDagTegelsGetal(OPSLAG / BTW, 4) + ' per kWh) en zit het niet in de prijzen van de andere tegels.') });
+    extra('handel', 'Handelswinst', !handel ? wacht : { waarde: beVerliesEuro(handel.eur, 2), klein: '(' + beDagTegelsGetal(handel.kwh, 2) + ' kWh)',
       uitleg: herkomst + 'De ' + beDagTegelsGetal(handel.kwh, 2) + ' kWh die je verkocht × (gemiddelde exportprijs ' + actueelEuro(handel.exportprijs) + ' − inkoopprijs verkochte stroom ' +
-        actueelEuro(handel.inkoopprijs) + ') = ' + beVerliesEuro(handel.eur, 2) + '. Dit gaat alleen over wat je aan het net verkocht; wat de accu aan je eigen verbruik leverde telt niet mee. ' + stand });
-    if (verliesBlok && handelBlok && verliesBlok.nextElementSibling !== handelBlok) lijst.insertBefore(verliesBlok, handelBlok);
+        actueelEuro(handel.inkoopprijs) + ') = ' + beVerliesEuro(handel.eur, 2) + '. Dit gaat alleen over wat je aan het net verkocht; wat de accu aan je eigen verbruik leverde telt niet mee; het hele resultaat van de accu staat in de uitleg bij Gemiste handel. ' + stand });
+    // 7.9: gemiste handel, het beste plan achteraf over dezelfde 24 uur (beDagTegelsGemist). Zolang er nog niet is
+    // gerekend: de bewaarde tegel van de vorige pagina (beDagTegelsHerstel), anders een wachtteken.
+    var pl = beDagTegels.plan, plGeldig = pl && pl.klant === KLANT && Date.now() - (pl.res.ok ? pl.res.venster.tot : pl.op) < 3600000;
+    // Een onvolledige eerste uitkomst ("—") verdringt de bewaarde tegel niet.
+    var plOud = plGeldig && pl.res.ok && pl.res.volledig ? null : beDagTegelsPlanOud(KLANT);
+    extra('gemist', 'Gemiste handel', plOud ? plOud : plGeldig ? beDagTegelsGemist(pl.res) :
+      { waarde: '…', klein: '', uitleg: 'Het beste plan achteraf over de afgelopen 24 uur wordt uitgerekend zodra de metingen binnen zijn; meestal binnen een paar seconden na het openen.' });
+    // Vaste volgorde, ook als een tegel later bijkomt.
+    var volgorde = ['verlies', 'opslag', 'handel', 'gemist'].map(function (k) { return lijst.querySelector('[data-be-dp-tegel="' + k + '"]'); }).filter(Boolean);
+    for (var vi = 1; vi < volgorde.length; vi++) if (volgorde[vi - 1].nextElementSibling !== volgorde[vi]) { volgorde.forEach(function (b) { lijst.appendChild(b); }); break; }
     // Achter de kop: in welke prijzen het blok nu staat.
     var kop = sectie.querySelector('h6'), merk = kop && kop.querySelector('[data-be-dp-stand]');
     if (kop && iets) {
       if (!merk) { merk = document.createElement('small'); merk.setAttribute('data-be-dp-stand', ''); kop.appendChild(merk); }
       zet(merk, aan ? '· all-in' : '· kaal');
     } else if (merk) merk.remove();
+  }
+  /* 7.9: tegel "Gemiste handel" (verzoek van de beheerder, 21-12-2026): wat het beste plan achteraf over dezelfde
+   * 24 uur meer had opgeleverd dan de werkelijke sturing (beOptVenster; r = de uitkomst, of niets zolang er niet is
+   * gerekend). Het bedrag is altijd all-in: het plan kiest op wat je werkelijk betaalt, en kaal zou het een ander
+   * plan zijn. De waarde is het gemiste bedrag (nooit onder nul), klein het deel van het maximum dat is gehaald; de
+   * uitleg noemt wat het plan en de werkelijke sturing uit het net laadden en erin terugleverden, de lading aan het
+   * begin en nu, en wat verkopen op day-ahead (dat Balans niet doet) daarin uitmaakt. Kan het niet worden berekend,
+   * dan staat er — met de reden in de uitleg. */
+  function beDagTegelsGemist(r) {
+    if (!r) return null;
+    function eur(v) { return (v < -0.004 ? '− ' : '') + '€ ' + beDagTegelsGetal(Math.abs(v), 2); }
+    function pct(v) { return beDagTegelsGetal(v * 100, 0) + '%'; }
+    function kant(t) {
+      return beDagTegelsGetal(t.laadKwh, 1) + ' kWh uit het net geladen' + (t.laadKwh > 0.05 ? ' (gem. € ' + beDagTegelsGetal(t.laadEur / t.laadKwh, 3) + ')' : '') + ', ' +
+        beDagTegelsGetal(t.ontKwh, 1) + ' kWh naar het net ontladen' + (t.ontKwh > 0.05 ? ' (gem. € ' + beDagTegelsGetal(t.ontEur / t.ontKwh, 3) + ')' : '');
+    }
+    var kop = 'Het beste plan achteraf over ' + (r.venster ? 'de 24 uur tot ' + beOvTijd.format(new Date(r.venster.tot)) : 'dezelfde 24 uur') + ': zelfde verbruik en opwek, zelfde lading aan het begin en aan het eind, maar laden en ontladen op het beste moment en de beste markt (day-ahead of onbalans). ';
+    if (!r.ok) return {waarde: '—', klein: '', uitleg: kop + (r.reden === 'capaciteit' ? 'De capaciteit van je accu is nog niet bekend: de opgave van Balans komt nog binnen, of vul hem in bij Financieel, "Tarieven en verliezen".'
+      : r.reden === 'prijs' ? 'De day-ahead-prijzen van deze 24 uur komen nog binnen.'
+      : 'Daarvoor zijn de metingen van de volle 24 uur nodig; die zijn er nog niet.')};
+    if (!r.volledig) return {waarde: '—', klein: '', uitleg: kop + 'Nog niet te berekenen: van ' + r.prijsMis + ' van de ' + r.kwartieren.length + ' kwartieren ontbreekt de onbalansprijs. ' +
+      'De plugin kent die alleen van kwartieren waarin het dashboard open stond; met een TenneT-sleutel (Regelvermogen & biedingen) vult hij ze aan.'};
+    // Een sturing die slechter uitkwam dan een accu die niets doet: geen negatief percentage ("-30% gehaald", gezien
+    // 22-12-2026), maar alleen wat haalbaar was; wat de sturing kostte staat in de uitleg. Kort, zodat de tegel op één
+    // regel past (de langere tekst brak af, gemeld 22-12-2026).
+    var klein = r.score === null ? '(weinig te halen)' : r.opbrengst < -0.005 ? '(' + eur(r.max) + ' haalbaar)' : '(' + pct(Math.max(0, r.score)) + ' van ' + eur(r.max) + ' gehaald)';
+    var da = r.zonderDa && r.max - r.zonderDa.max > 0.005;
+    return {waarde: eur(Math.max(0, r.gemist)), klein: klein, uitleg: kop +
+      'Beste plan: ' + kant(r.som.plan) + ', stroomkosten ' + beOvKostenTekst(r.plan.kosten) + '. Werkelijk: ' + kant(r.som.echt) + ', stroomkosten ' + beOvKostenTekst(r.echt.kosten) + '. ' +
+      'Met de accu was in deze 24 uur hooguit ' + eur(r.max) + ' te halen; gehaald ' + eur(r.opbrengst) + ', gemist ' + eur(r.gemist) + '. ' +
+      // Gevraagd op 22-12-2026: gehaald − € 0,60 naast een Handelswinst van − € 0,22 over dezelfde 24 uur.
+      'Gehaald is iets anders dan de tegel Handelswinst: die telt alleen de stroom die je aan het net verkocht. Hier telt alles wat de accu deed, ook wat hij aan je huis leverde en wat er nu meer of minder in zit dan 24 uur geleden (tegen wat het beste plan daarvoor had betaald). ' +
+      (da ? 'Verkopen op day-ahead doet Balans niet; het plan mag het wel. Zonder dat was het maximum ' + eur(r.zonderDa.max) + ' en het gemiste ' + eur(r.zonderDa.gemist) + '. ' : '') +
+      (r.gemist < -0.005 ? 'De werkelijke sturing deed het beter dan het plan: aFRR zit niet in het plan, omdat TenneT dat afroept. ' : '') +
+      'Lading: ' + pct(r.start.soc) + ' aan het begin' + (r.start.verschoven ? ' (gemeten ' + pct(r.start.gemetenSoc) + '; aangepast, want die past niet bij wat de accu daarna laadde en ontlaadde)' : '') + ', ' + pct(r.eind.echt) + ' nu. Altijd all-in gerekend, ook in de stand kaal, met de regels van ' + (r.jaren || [r.jaar]).join(' en ') + (r.regelsEind && !r.regelsEind.oud ? ' (vanaf 2027 zonder saldering' + (r.regelsEind.correctie ? ', met de correctie thuisbatterij' : '') + ')' : '') + '. ' +
+      (!r.markt ? 'De prijzen per kwartier van Actueel ontbraken: de werkelijke uren zijn tegen de prijzen van het plan gerekend. '
+        : r.onbekendKwh > 0.05 ? 'Van ' + beDagTegelsGetal(r.onbekendKwh, 1) + ' kWh is de prijs van Actueel niet bekend; die telt tegen de prijs van het plan. ' : '') +
+      'Bèta; per dag en per kwartier: zie "Beste plan achteraf" in het menu.'};
+  }
+  // Rekent het plan voor het venster [vanaf, tot] uit het antwoord j van BEHistorie: één keer per kwartier, en opnieuw
+  // zolang er nog iets ontbrak (de aanroeper komt hooguit eens per kwart minuut).
+  function beDagTegelsPlan(j, vanaf, tot, klant) {
+    // instel = alles waar de uitkomst van afhangt behalve het venster: de instellingen, en of de kwartierprijzen van
+    // Actueel er al waren (zonder telt de werkelijke sturing tegen de prijzen van het plan; dat is geen eindstand).
+    var instel = JSON.stringify([beOvSettings.compare, beOvSettings.rates, actueelRijen.length > 0]), sleutel = klant + ':' + tot + ':' + instel, vorig = beDagTegels.plan;
+    if (vorig && vorig.sleutel === sleutel && beOptVensterHeel(vorig.res)) return;
+    // Zolang er iets ontbreekt hooguit eens per minuut opnieuw rekenen (het zoeken kost tot een paar tienden van een
+    // seconde); alleen terwijl de kwartierprijzen na het laden nog binnenkomen (planWacht) elk kwart van een minuut.
+    if (beDagTegels.planSleutel === sleutel && Date.now() - beDagTegels.planPoging < (beDagTegels.planWacht ? 14000 : 60000)) return;
+    beDagTegels.planSleutel = sleutel; beDagTegels.planPoging = Date.now();
+    var alle = beOvPrijsLees(), markt = BEDayAhead.prijzen(), onbalans = {};
+    beOvPrijsVraag('tegels', [beOvDatum.format(new Date(vanaf)), beOvDatum.format(new Date(tot - 1))], alle);
+    try { onbalans = JSON.parse(localStorage.getItem('be_onbalans_tenergy_v1') || '{}') || {}; } catch (_) { onbalans = {}; }
+    var res = beOptVenster(j.rows, vanaf, tot, {st: beOvSettings, id: klant, klaar: null, da: beOptDaPrijs(alle, markt), onbalans: onbalans, rijen: actueelRijen});
+    // Ontbreken de meeste prijzen van Actueel nog, dan is dit geen uitkomst om te tonen: wachten, hooguit acht pogingen
+    // (twee minuten). Blijven ze weg, dan toch tonen; de uitleg zegt dan waar de werkelijke uren tegen tellen.
+    beDagTegels.planWacht = beOptVensterWacht(res) && (beDagTegels.planKeer = (beDagTegels.planKeer || 0) + 1) <= 8;
+    if (beDagTegels.planWacht) return;
+    // De onbalansprijs van het laatste kwartier is er vaak pas een paar minuten na het kwartier. Tot die tijd blijft de
+    // volledige uitkomst van het vorige venster staan (hooguit drie kwartier oud), in plaats van elk kwartier even "—".
+    var heel = res.ok && res.volledig, vorigHeel = vorig && vorig.res.ok && vorig.res.volledig && vorig.klant === klant && vorig.instel === instel && tot - vorig.res.venster.tot <= 2700000;
+    if (!heel && vorigHeel && (res.ok || res.reden === 'prijs' || res.reden === 'data')) return;
+    beDagTegels.plan = {sleutel: sleutel, klant: klant, instel: instel, op: Date.now(), res: res};
   }
   // De metingen van [vanaf, tot] uit BEHistorie; null als die er niet zijn.
   function beDagTegelsHaal(klant, vanaf, tot) {
@@ -5353,7 +5624,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     return beDagTegelsReken(punten, j.rows, function (start) {
       var r = index.get(start);
       return r ? { ki: gemengd[start] ? gemengd[start].kaal : r.ki, ke: r.ke } : null;
-    }, vanaf, tot);
+    }, vanaf, tot, function (start) { return beJaarRegels(beJaarOp(start)); });
   }
   // Elke drie seconden vanuit actueelOnderhoud: tonen is goedkoop, rekenen hooguit eens per minuut (en eens per
   // kwart minuut zolang er nog geen volledige uitkomst is). De metingen komen uit BEHistorie; op Actueel haalt dat
@@ -5366,6 +5637,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   // verschenen soms pas na een halve minuut).
   function beDagTegelsWerkBij() {
     if (!KLANT || !document.getElementById('current-day-prices')) return;
+    beDagTegelsHerstel(KLANT);
     beDagTegelsToon();
     var nu = Date.now(), klant = KLANT, klaar = beDagTegels.uit && beDagTegels.uit.volledig;
     if (document.hidden) return;
@@ -5378,22 +5650,28 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
           if (!j || KLANT !== klant || (beDagTegels.uit && beDagTegels.uit.volledig)) return;
           var uit = beDagTegelsUit(j, d.tot - 86400000, d.tot);
           if (!uit.volledig) return;
-          beDagTegels.uit = uit; beDagTegels.op = Date.now();
+          beDagTegels.uit = uit; beDagTegels.uitKlant = klant; beDagTegels.op = Date.now();
           beDagTegelsToon();
         });
       }).catch(function (e) {
         console.warn('[BE Actueel] prijzen afgelopen 24 uur (snel):', e && e.message);
       }).then(function () { beDagTegels.snelBezig = false; });
     }
-    if (beDagTegels.bezig || nu - beDagTegels.poging < (klaar ? 60000 : 15000)) return;
+    // Eens per minuut zodra er een verse volledige uitkomst is; tot dan (ook met een bewaarde of snelle) elk kwart.
+    if (beDagTegels.bezig || nu - beDagTegels.poging < (klaar && beDagTegels.vers && !beDagTegels.planWacht ? 60000 : 15000)) return;
     beDagTegels.poging = nu; beDagTegels.bezig = true;
-    var vanaf = nu - 86400000;
-    beDagTegelsHaal(klant, vanaf, nu).then(function (j) {
+    // 7.9: het venster van het plan bestaat uit hele kwartieren en begint daardoor iets eerder (beOptVensterEind).
+    var vanaf = nu - 86400000, onbalans = {}, planTot, planVan;
+    try { onbalans = JSON.parse(localStorage.getItem('be_onbalans_tenergy_v1') || '{}') || {}; } catch (_) {}
+    planTot = beOptVensterEind(nu, onbalans); planVan = planTot - 86400000;
+    beDagTegelsHaal(klant, Math.min(vanaf, planVan), nu).then(function (j) {
       if (!j || KLANT !== klant) return;
+      try { beDagTegelsPlan(j, planVan, planTot, klant); } catch (e) { console.warn('[BE Actueel] gemiste handel:', e && e.message); }
       var uit = beDagTegelsUit(j, vanaf, nu);
-      // Een onvolledige verse uitkomst vervangt een volledige snelle niet.
-      if (!uit.volledig && beDagTegels.uit && beDagTegels.uit.volledig) return;
-      beDagTegels.uit = uit; beDagTegels.op = Date.now();
+      // Een onvolledige verse uitkomst vervangt een volledige snelle of bewaarde niet.
+      if (uit.volledig || !(beDagTegels.uit && beDagTegels.uit.volledig)) { beDagTegels.uit = uit; beDagTegels.uitKlant = klant; beDagTegels.op = Date.now(); }
+      if (uit.volledig) beDagTegels.vers = true;
+      beDagTegelsBewaar(klant);
       beDagTegelsToon();
     }).catch(function (e) {
       console.warn('[BE Actueel] prijzen afgelopen 24 uur:', e && e.message);
@@ -5433,6 +5711,9 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     if (beOvSettings.compare.vandaag === false) return null;
     var za = actueelZonderAccu(), bron = actueelDagEnergie;
     if (!za || !(za.dekking >= 3600000) || !beOvFinite(za.vast)) return null;
+    // 7.9: de dagtotalen kunnen even uit bewaarde metingen komen (actueelHaalDagPunten, bewaard); houden die meer dan
+    // vijf minuten geleden op, dan nog geen oordeel "vandaag tot nu toe".
+    if (bron.bewaard && Date.now() - bron.tot > 300000) return null;
     // De kant met accu (res) loopt vanaf middernacht op de klok van de browser, de kant zonder accu vanaf middernacht
     // in Nederland. Alleen als dat hetzelfde moment van dezelfde dag is, zijn de bedragen te vergelijken.
     if (bron.start !== vanaf) return null;
@@ -5453,7 +5734,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       var r = index.get(ms), gm = res.gemengd && res.gemengd.perKwartier[ms], ki = r && (gm ? gm.kaal : r.ki);
       return r ? {af: Number.isFinite(ki) ? ki * BTW + OPSLAG + ebBtw : null,
         terug: !Number.isFinite(r.ke) ? null : oud ? r.ke * BTW - OPSLAG + (beOvSettings.salderen ? ebBtw : 0) : (r.ke * BTW - OPSLAG) / BTW} : null;
-    });
+    }, bron.dag);
     return uit;
   }
   var actueelZaRijen = null, actueelZaIndex = new Map(), actueelLaatsteDag = null;
@@ -5478,6 +5759,9 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     }
     // Eén regel van de popup: omschrijving, hoeveelheid × prijs, bedrag. De drie cellen staan in één raster
     // (be-dag-tabel), zodat alles onder elkaar staat. klasse 'be-dag-sub' = ingesprongen onderdeel van de regel erboven.
+    // 7.9: een lege middelste cel laat de omschrijving doorlopen en een leeg bedrag de middelste cel (CSS :has); tot
+    // 700 px breed staat de middelste cel onder de omschrijving. Gemeld op 11-12-2026: één lange middelste cel drukte
+    // de omschrijving tot één woord per regel samen. Een lege cel blijft daarom echt leeg (geen spatie).
     function regel(naam, midden, bedrag, klasse) {
       var k = klasse ? ' ' + klasse : '';
       return '<span class="be-dag-naam' + k + '">' + naam + '</span><span class="be-dag-midden' + k + '">' + midden + '</span><span class="be-dag-eind' + k + '">' + bedrag + '</span>';
@@ -5508,19 +5792,45 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     // 7.7: wat er vandaag bij laden en ontladen verloren ging (beVerlies): het geladen deel uit de metingen van vandaag,
     // tegen de gemiddelde inkoopprijs van de regel Import. Het bedrag zit al in Import en Export: grijs en zonder teken.
     // De spread staat in dezelfde stand (all-in of kaal) als de regels Import en Export.
+    // 7.9: in drie delen (beVerliesDelen): wat er vandaag bij het laden verloren ging, wat bij het ontladen, en het
+    // stilstandsverbruik sinds middernacht. Alles tegen de inkoopprijs van de regel Import.
     function verliesRegels() {
       var bron = actueelDagEnergie, accu = bron && bron.scope === KLANT + ':' + actueelEnergieDag(Date.now()).key && bron.battery;
-      if (!accu || !(accu.min >= 0.05)) return '';
-      var v = beVerlies(accu.min, res.geprijsdeImportKwh > 0 ? res.resultaatImportEur / res.geprijsdeImportKwh : null, aan ? 'allin' : 'kaal');
-      var ca = accu.deel ? '≈ ' : '', pct = getal(v.pct, v.pct % 1 ? 1 : 0);
-      var titel = pct + '% van ' + ca + getal(accu.min, 1) + ' kWh geladen komt niet terug, tegen de inkoopprijs van de regel Import (' +
-        (aan ? 'all-in: incl. btw, opslag en energiebelasting' : 'kaal: marktprijs zonder btw, opslag en energiebelasting') + '). Het bedrag zit al in Import en Export. ' +
-        'Het rendement stel je in bij Financieel › Tarieven en verliezen.';
-      return regel('<span title="' + titel + '">Omvormerverlies (' + pct + '%)</span>',
-          ca + getal(v.kwh, 1) + ' kWh' + (v.prijs === null ? '' : ' × € ' + getal(v.prijs, 3)),
-          v.eur === null ? '<span class="be-dag-wacht">prijs volgt</span>' : '<span style="color:#6c757d">' + beVerliesEuro(v.eur, 2) + '</span>') +
-        (v.spread === null ? '' : regel('<span title="' + beVerliesSpreadTekst(v) + '">spread nodig voor winst</span>',
-          '≥ ' + beVerliesEuro(v.spread, 3) + beVerliesSpreadEenheid(v), '', 'be-dag-sub'));
+      if (!accu) return '';
+      var model = beOvVerliesModel(beOvSettings.compare), delen = beVerliesDelen(accu.min, accu.plus, (accu.ms > 0 ? accu.ms : bron.tot - bron.start) / 3600000, model);
+      if (!(delen.kwh >= 0.05)) return '';
+      var v = beVerlies(accu.min, res.geprijsdeImportKwh > 0 ? res.resultaatImportEur / res.geprijsdeImportKwh : null, aan ? 'allin' : 'kaal', beJaarOp(res.bronVanaf));
+      var ca = accu.deel || (bron.bewaard && Date.now() - bron.tot > 300000) ? '≈ ' : '', eurTot = v.prijs === null ? null : delen.kwh * v.prijs;
+      var titel = 'Wat omvormer en accu vandaag verloren, tegen de inkoopprijs van de regel Import (' +
+        (aan ? 'all-in: incl. btw, opslag en energiebelasting' : 'kaal: marktprijs zonder btw, opslag en energiebelasting') + '). Het bedrag zit al in Import en Export. ' + (aan && v.regels.correctie ? 'De correctie thuisbatterij staat apart en is hier niet afgetrokken. ' : '') +
+        'Rendement (' + beOvRteTekst(model.rte) + '% heen en terug, gelijk verdeeld over laden en ontladen) en stilstandsverbruik stel je in bij Financieel › Tarieven en verliezen.';
+      function deel(naam, kwh, uitleg) { return regel('<span title="' + uitleg + '">' + naam + '</span>', ca + getal(kwh, 1) + ' kWh', v.prijs === null ? '' : '<span style="color:#6c757d">' + beVerliesEuro(kwh * v.prijs, 2) + '</span>', 'be-dag-sub'); }
+      return regel('<span title="' + titel + '">Verliezen omvormer en accu</span>',
+          ca + getal(delen.kwh, 1) + ' kWh' + (v.prijs === null ? '' : ' × € ' + getal(v.prijs, 3)),
+          eurTot === null ? '<span class="be-dag-wacht">prijs volgt</span>' : '<span style="color:#6c757d">' + beVerliesEuro(eurTot, 2) + '</span>') +
+        deel('bij laden', delen.laad, 'Van ' + getal(delen.laadAc, 1) + ' kWh uit net en zon kwam ' + getal(accu.min, 1) + ' kWh in de accu.') +
+        deel('bij ontladen', delen.ont, 'De accu gaf ' + getal(accu.plus, 1) + ' kWh af; als wisselstroom kwam daar ' + getal(delen.ontAc, 1) + ' kWh van uit de omvormer. De rest is verlies in accu en omvormer.') +
+        deel('stilstand', delen.stil, getal(model.idle, 0) + ' W × ' + getal(delen.uren, 1) + ' gemeten uur sinds middernacht.') +
+        (v.spread === null ? '' : regel('<span title="' + beVerliesSpreadTekst(v) + '">spread voor quitte</span>',
+          beVerliesEuro(v.spread, 3) + beVerliesSpreadEenheid(v), '', 'be-dag-sub'));
+    }
+    // 7.9: vanaf 2027 de correctie thuisbatterij over vandaag (beCorrectieVolume, vandaag als periode). Alleen all-in:
+    // kaal kent geen energiebelasting. De bedragen staan in het saldo van de balk.
+    var corr = null;
+    if (aan) {
+      var jr = beJaarRegels(beJaarOp(res.bronVanaf)), zaC = null;
+      if (!jr.oud && jr.correctie) {
+        try { zaC = dagstand && dagstand.za || actueelZonderAccu(); } catch (e) { zaC = null; }
+        if (zaC && zaC.corr) { var ck = beCorrectieVolume(zaC.corr.laad, zaC.corr.ont, jr.factor); corr = {kwh: ck, eb: jr.ebBtw, eur: ck * jr.ebBtw, laad: zaC.corr.laad, ont: zaC.corr.ont, factor: jr.factor}; }
+      }
+    }
+    var saldo = res.bedrag + (corr ? corr.eur : 0);
+    function correctieRegel() {
+      if (!corr || !(corr.kwh >= 0.05)) return '';
+      var titel = 'Vanaf 2027 wordt niet meer gesaldeerd. Balans corrigeert de dubbele energiebelasting op stroom uit het net die via de accu weer terug het net op gaat: ' +
+        'het kleinste van ' + getal(corr.factor, 2) + ' × ' + getal(corr.ont, 1) + ' kWh ontladen naar het net en ' + getal(corr.laad, 1) + ' kWh geladen uit het net, per kwartier gemeten. ' +
+        'Hier met vandaag als periode; Balans rekent mogelijk per maand. Uit te zetten bij Financieel › Tarieven en verliezen.';
+      return regel('<span title="' + titel + '">Correctie thuisbatterij</span>', '≈ ' + getal(corr.kwh, 1) + ' kWh × € ' + getal(corr.eb, 4), '<span style="color:#198754">+ € ' + getal(corr.eur, 2) + '</span>');
     }
     function kosten(n) {
       return n < -0.004 ? '€ ' + getal(-n, 2) + ' opbrengst' : '€ ' + getal(Math.max(0, n), 2);
@@ -5584,8 +5894,8 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     }
     var vg = vergelijking();
     return '<span class="be-dag-label">Resultaat vandaag</span>' +
-      '<span class="be-dag-saldo" style="color:' + kleur(res.bedrag) + '">' +
-        (res.stukken ? geld(res.bedrag) : '— · prijzen ontbreken') + '</span>' +
+      '<span class="be-dag-saldo" style="color:' + kleur(saldo) + '">' +
+        (res.stukken ? geld(saldo) : '— · prijzen ontbreken') + '</span>' +
       '<details class="be-dag-info">' +
         '<summary>' +
           '<span>' + getal(res.importKwh, 1) + ' kWh import · ' + getal(res.exportKwh, 1) + ' kWh export</span>' + vg.balk +
@@ -5594,7 +5904,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         '<div class="be-dag-popup">' +
           // Eén raster voor beide delen, zodat alle bedragen in dezelfde kolom onder elkaar staan.
           '<div class="be-dag-tabel"><span class="be-dag-popup-kop">Vandaag · ' + (aan ? 'all-in' : 'kaal') + '</span>' +
-            stroom(false) + geplandRegels() + stroom(true) + verliesRegels() + vg.blok + '</div>' + (vg.voet || '') +
+            stroom(false) + geplandRegels() + stroom(true) + correctieRegel() + verliesRegels() + vg.blok + '</div>' + (vg.voet || '') +
         '</div>' +
       '</details>';
   }
@@ -14042,9 +14352,16 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     // ook erbij op teruglevering (zonder die vorm betaal je een opslag: kies dan 'af'); vaste levering € 7,25 per
     // maand volgens Franks eigen vergelijkingstabel (vergelijkers noemen € 6,00). Frank rekent standaard per uur,
     // per kwartier is een keuze in de app; hier per kwartier, zoals de beheerder vroeg.
-    compare: {versie: 2, meting: 'omvormer', verlies: 'model', idleW: 75, rte: 85, pvEff: 97, vandaag: true,
+    // 7.9: vastBron 'acm' = per contractjaar de ACM-mediaan 1 jaar vast van de maand waarin dat contractjaar begint
+    // (BE_VAST_ACM), 'acm2' = hetzelfde per twee jaar met de mediaan 2 jaar of langer vast (BE_VAST_ACM2), 'eigen' = het
+    // tarief hieronder (keuzes van de beheerder, 21-12-2026).
+    compare: {versie: 2, meting: 'omvormer', verlies: 'model', idleW: 75, rte: 85, pvEff: 97, vandaag: true, vastBron: 'acm',
       tarief: 0.3140, tariefJaar: '2027', day: 8.99 * 12 / 365, feed: {'2026': 0.0858, '2027': 0.0858}, feedCost: {'2026': 0.123, '2027': 0.0453},
-      dynFee: 0.0182, dynFeeTerug: 'bij', dynDay: 7.25 * 12 / 365, dynUur: false}
+      dynFee: 0.0182, dynFeeTerug: 'bij', dynDay: 7.25 * 12 / 365, dynUur: false,
+      // 7.9: correctie thuisbatterij vanaf 2027 (aan: Balans bevestigde de beheerder op 10-12-2026 dat het die toepast) en de
+      // verliescorrectiefactor (voorbeeldwaarde uit de TNO-memo van 7-12-2026; de officiële waarde stelt de overheid vast).
+      // Voor het beste plan achteraf: accuKwh en accuKw (leeg = Coulombtelling, Balans' opgave of de metingen) en accuMin (%).
+      ebCorrectie: true, corrFactor: 1.1, accuMin: 5}
   };
   // Bewaarde vergelijkingsinstellingen inlezen. Wat een eerdere testversie bewaarde (zonder versie 2: een kaal
   // tarief 'rate' en andere standaardtarieven) vervalt, op de aansluiting na. Keuzes en schakelaars staan hier
@@ -14060,8 +14377,12 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       meting: keuze(o.meting, ['omvormer', 'net'], d.meting),
       verlies: nieuw ? keuze(o.verlies, ['meting', 'model'], d.verlies) : d.verlies,
       tariefJaar: nieuw && /^(kaal|\d{4})$/.test(o.tariefJaar) ? o.tariefJaar : d.tariefJaar,
+      // 7.9: wie vóór 7.9 een eigen tarief had ingevuld, houdt dat; wie de standaard had, krijgt de ACM-mediaan.
+      vastBron: nieuw && ['acm', 'acm2', 'eigen'].indexOf(o.vastBron) >= 0 ? o.vastBron
+        : nieuw && typeof o.tarief === 'number' && (o.tarief !== d.tarief || (o.tariefJaar || d.tariefJaar) !== d.tariefJaar) ? 'eigen' : d.vastBron,
       dynFeeTerug: nieuw ? keuze(o.dynFeeTerug, ['bij', 'af', 'geen'], d.dynFeeTerug) : d.dynFeeTerug,
       dynUur: nieuw && typeof o.dynUur === 'boolean' ? o.dynUur : d.dynUur,
+      ebCorrectie: nieuw && typeof o.ebCorrectie === 'boolean' ? o.ebCorrectie : d.ebCorrectie,
       vandaag: nieuw && typeof o.vandaag === 'boolean' ? o.vandaag : d.vandaag,
       // Een leeggemaakt jaar (null) blijft leeg en neemt het eerdere jaar over, of anders de standaard van dat jaar.
       feed: Object.assign({}, d.feed, nieuw ? jaren(o.feed) : {}),
@@ -14156,7 +14477,9 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     return Array.from(map.values()).sort(function(a,b){return a.key.localeCompare(b.key);});
   }
 
-  function beOvForecast(all, range, settings, today, history) {
+  // 7.9: kwartier = dezelfde kwartiercache als voor de bekende stand. Zonder kreeg een verstreken dag in de prognose een
+  // andere correctie thuisbatterij, en telde beOvForecastLines dat verschil bij het eindsaldo op (review 22-12-2026).
+  function beOvForecast(all, range, settings, today, history, kwartier) {
     var complete=all.filter(function(d){return d.key<today&&!d.voorlopig&&!d.deelresultaat;}),
         base=complete.filter(function(d){return d.key>=beOvAdd(today,-28);});
     if(range.b<today)return {rows:null,reason:'afgelopen',base:base.length};
@@ -14190,7 +14513,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       }
     });
     for(var key=today;key<=range.b;key=beOvAdd(key,1))scenario.push(Object.assign({key:key,forecast:true},plans[key.slice(0,7)]));
-    return {rows:beOvCalculate(scenario,settings),reason:'',base:base.length,history:usedHistory,rough:usedRough};
+    return {rows:beOvCalculate(scenario,settings,kwartier),reason:'',base:base.length,history:usedHistory,rough:usedRough};
   }
 
   function beOvApplyMonthResult(target,result){
@@ -14212,8 +14535,10 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   // de EB-teruggaaf op de terugleverdag. Zo blijft het seizoenseffect per maand
   // zichtbaar. Voor de teruggaaf wordt het naar afname gewogen EB-tarief gebruikt.
   // De jaargrens gebruikt de gekozen, expliciet benoemde tariefverdelingsraming.
-  function beOvCalculate(rows, settings) {
+  // 7.9: kwartier = de kwartiercache (beOvKwartierLees) of niets; nodig voor de correctie thuisbatterij vanaf 2027.
+  function beOvCalculate(rows, settings, kwartier) {
     var out = rows.map(function (r) { return Object.assign({}, r); }), groups = {};
+    beOvCorrectie(out, settings, kwartier);
     out.forEach(function (r) {
       var contract = beOvContract(r.key), group = contract.begin;
       (groups[group] || (groups[group] = [])).push(r);
@@ -14261,16 +14586,16 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         }
         refundEx=unknownRate?null:grossTax-(imp-creditKwh)*(countDays?sumRates/countDays:0);
       }
-      var higherContract=imp-creditKwh+beOvSum(groups[key].filter(function(r){return r.key>='2027-01-01';}),'imp')>10000+1e-8;
+      var na2027=groups[key].filter(function(r){return r.key>='2027-01-01';}),higherContract=imp-creditKwh+beOvSum(na2027,'imp')-beOvSum(na2027,'corrKwh')>10000+1e-8;
       groups[key].forEach(function (r) {
         var eligibleRow=r.key<'2027-01-01'?((r.expRen||0)+(r.expNon||0)*nonFactor)*settings.eligible/100:0;
         var fraction=eligible>0?eligibleRow/eligible:0;r.herkomst=herkomst;
         r.saldKwh=creditKwh*fraction;
         r.salderingPlafondKwh=cappedKwh;r.salderingPlafondRate=imp>0?grossTaxForCap/imp:0;
-        r.taxable=r.imp-(imp>0&&r.key<'2027-01-01'?r.imp*creditKwh/imp:0);
+        r.taxable=r.imp-(imp>0&&r.key<'2027-01-01'?r.imp*creditKwh/imp:0)-r.corrKwh;
         var rate = settings.rates[r.key.slice(0, 4)];
         r.ebGrossEx=r.imp<1e-9?0:beOvFinite(rate)&&rate>=0?r.imp*rate:null;
-        r.ebCreditEx=!fraction?0:refundEx===null?null:refundEx*fraction;
+        r.ebCreditEx=r.corrKwh>0?(beOvFinite(rate)&&rate>=0?r.corrKwh*rate:null):!fraction?0:refundEx===null?null:refundEx*fraction;
         r.ebEx=r.ebGrossEx===null||r.ebCreditEx===null?null:r.ebGrossEx-r.ebCreditEx;
         if(higherContract)r.ebEx=null;
         r.buyEx = r.inkoop / BTW; r.sellEx = r.verkoop / BTW;
@@ -14286,9 +14611,32 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     });
     return out.sort(function (a, b) { return a.key.localeCompare(b.key); });
   }
+  // 7.9: de correctie thuisbatterij vanaf 2027 (beCorrectieVolume) per kalendermaand, de periode die de TNO-memo
+  // voorstelt. Per dag opladen_vanuit_net en ontladen_naar_net uit de kwartiercache; zonder kwartierdata geschat uit de
+  // dagtotalen (min(afname, laden) en min(teruglevering, ontladen) over de hele dag: hoger dan per kwartier, corrBron
+  // 'dag'). Een voorlopige dag uit de eigen cache heeft geen accutellers (laden en ontladen staan er op 0, accuBekend
+  // ontbreekt): corrBron 'onbekend', nog geen correctie tot Balans de dag heeft verwerkt. Het maandvolume wordt naar rato van het laden uit het net over de dagen verdeeld: r.corrKwh (≤ afname).
+  function beOvCorrectie(rows, settings, kwartier) {
+    var c = settings.compare || {}, aan = c.ebCorrectie !== false, factor = beOvFinite(c.corrFactor) && c.corrFactor >= 1 && c.corrFactor <= 2 ? c.corrFactor : BE_CORR_FACTOR, maanden = {};
+    rows.forEach(function (r) {
+      r.corrKwh = 0;
+      if (!aan || r.key < '2027-01-01' || r.zonderAccu || r.forecast) return;
+      var d = kwartier && kwartier[r.key], q = beOvKwartierVol(d) ? beCorrectieKwartieren(d.gi, d.ge, d.bc, d.bd) : null, laad, ont;
+      if (q) { laad = q.laad / 1000; ont = q.ont / 1000; r.corrBron = 'kwartier'; }
+      else if (r.accuBekend !== true) { r.corrBron = 'onbekend'; return; }
+      else if (beOvFinite(r.laden) && beOvFinite(r.ontladen)) { laad = Math.min(r.imp, r.laden); ont = Math.min(r.exp, r.ontladen); r.corrBron = 'dag'; }
+      else return;
+      var m = maanden[r.key.slice(0, 7)] || (maanden[r.key.slice(0, 7)] = {laad: 0, ont: 0, dagen: []});
+      m.laad += laad; m.ont += ont; m.dagen.push([r, laad]);
+    });
+    Object.keys(maanden).forEach(function (k) {
+      var m = maanden[k], deel = m.laad > 0 ? beCorrectieVolume(m.laad, m.ont, factor) / m.laad : 0;
+      m.dagen.forEach(function (x) { x[0].corrKwh = Math.min(x[0].imp, x[1] * deel); });
+    });
+  }
   function beOvTotal(rows) {
     var total = {};
-    ['imp', 'exp', 'inkoop', 'verkoop', 'buyEx', 'sellEx', 'buyShown', 'sellShown', 'trade', 'taxable', 'saldKwh', 'pv', 'laden', 'ontladen'].forEach(function (k) { total[k] = beOvSum(rows, k); });
+    ['imp', 'exp', 'inkoop', 'verkoop', 'buyEx', 'sellEx', 'buyShown', 'sellShown', 'trade', 'taxable', 'saldKwh', 'corrKwh', 'pv', 'laden', 'ontladen'].forEach(function (k) { total[k] = beOvSum(rows, k); });
     total.ebShown = rows.some(function (r) { return r.ebShown === null; }) ? null : beOvSum(rows, 'ebShown');
     total.ebGrossShown=rows.some(function(r){return r.ebGrossShown===null;})?null:beOvSum(rows,'ebGrossShown');
     total.ebCreditShown=rows.some(function(r){return r.ebCreditShown===null;})?null:beOvSum(rows,'ebCreditShown');
@@ -14314,7 +14662,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   // omzetting per richting is dan e = √(rte / 0,965).
   // v4: verbruik en zon per kwartier; net − accu, lading en ontlading per uur. Caches van eerdere testversies
   // worden opgeruimd.
-  var BE_ZA_KEY = 'be_zonder_accu_v4', BE_ZA_RHO = 0.965;
+  var BE_ZA_KEY = 'be_zonder_accu_v4', BE_ZA_RHO = 0.965, BE_ACCU_BALANS_KEY = 'be_accu_balans_v1';
   try { Object.keys(localStorage).forEach(function (k) { if (/^be_zonder_accu_v[123](:|$)/.test(k)) localStorage.removeItem(k); }); } catch (_) {}
   // Per installatie een eigen sleutel; vóór elk wegschrijven opnieuw lezen, zodat een tweede tabblad niets kwijtraakt.
   function beOvKwartierLees(id) {
@@ -14341,7 +14689,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     if ([j.data_quality, j.day_detail.data_quality].some(function (q) {
       return q && (q.complete === false || (Array.isArray(q.missing_interval_indexes) && q.missing_interval_indexes.length));
     })) return null;
-    var ql = [], qs = [], qw = [], qc = [], qd = [], qk = [], qu = [], vorige = null, eerste = null, dagsom = [0, 0, 0, 0], verbruik = true;
+    var ql = [], qs = [], qw = [], qc = [], qd = [], qk = [], qu = [], qgi = [], qge = [], qbc = [], qbd = [], vorige = null, eerste = null, dagsom = [0, 0, 0, 0], verbruik = true;
     for (var n = 0; n < lijst.length; n++) {
       var r = lijst[n], tijd = r ? Date.parse(r.timestamp) : NaN;
       if (!beOvFinite(tijd) || (vorige !== null && tijd - vorige !== 900000)) return null;
@@ -14356,6 +14704,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       var dc = Math.min(x, Math.max(0, zon - (last || 0)));
       qw.push(r.grid_import_kwh - r.grid_export_kwh - x + y); qc.push(x - dc); qk.push(dc); qd.push(y);
       ql.push(last === null ? 0 : last); qs.push(zon); qu.push(+beOvUur.format(new Date(tijd)));
+      qgi.push(r.grid_import_kwh); qge.push(r.grid_export_kwh); qbc.push(x); qbd.push(y);
     }
     // De dag loopt van middernacht tot middernacht Nederlandse tijd (92, 96 of 100 kwartieren)...
     var einde = beOvKlok.format(new Date(vorige + 900000));
@@ -14370,13 +14719,22 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     }
     function wh(q) { return q.map(function (v) { return Math.round(v * 1000); }); }
     function uren(q) { var u = []; for (var k = 0; k < q.length; k += 4) u.push(Math.round((q[k] + q[k + 1] + q[k + 2] + q[k + 3]) * 1000)); return u; }
-    return {t: eerste, l: verbruik ? wh(ql) : null, s: wh(qs), w: uren(qw), c: uren(qc), k: uren(qk), d: uren(qd), z: correctie};
+    return {t: eerste, l: verbruik ? wh(ql) : null, s: wh(qs), w: uren(qw), c: uren(qc), k: uren(qk), d: uren(qd), z: correctie, gi: wh(qgi), ge: wh(qge), bc: wh(qbc), bd: wh(qbd)};
   }
   function beOvKwartierGeldig(d) {
     return !!d && beOvFinite(d.t) && Array.isArray(d.w) && d.w.length >= 23 && d.w.length <= 25 && d.w.every(beOvFinite) &&
       ['c', 'k', 'd'].every(function (v) { return Array.isArray(d[v]) && d[v].length === d.w.length && d[v].every(beOvFinite); }) &&
       Array.isArray(d.s) && d.s.length === d.w.length * 4 && d.s.every(beOvFinite) &&
       (d.l === null || (Array.isArray(d.l) && d.l.length === d.s.length && d.l.every(beOvFinite)));
+  }
+  // 7.9: per kwartier ook afname (gi) en teruglevering (ge) van de netmeter en laden (bc) en ontladen (bd) van de accu,
+  // in hele Wh: voor de correctie thuisbatterij en het beste plan achteraf. Dagen uit een eerdere versie hebben die nog
+  // niet en worden opnieuw aangeboden om op te halen.
+  // Wat Financieel van een dag nodig heeft: vóór 2027 de gewone kwartierdata, vanaf 2027 ook de vier reeksen voor de
+  // correctie thuisbatterij. Zo worden dagen van vóór 2027 uit een eerdere versie niet opnieuw aangeboden.
+  function beOvKwartierKlaar(dag, d) { return dag < '2027-01-01' ? beOvKwartierGeldig(d) : beOvKwartierVol(d); }
+  function beOvKwartierVol(d) {
+    return beOvKwartierGeldig(d) && ['gi', 'ge', 'bc', 'bd'].every(function (v) { return Array.isArray(d[v]) && d[v].length === d.s.length && d[v].every(beOvFinite); });
   }
   // Het verliesmodel uit de instellingen: idle = stilstandsverbruik (W), rte = rendement heen en terug (0–1),
   // e = omzetting per richting tussen wisselstroom en de accutellers, pv = rendement van een gewone zonne-omvormer
@@ -14386,47 +14744,134 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     var rte = getal(c && c.rte, 85, 1, 100) / 100;
     return {idle: getal(c && c.idleW, 75, 0, 5000), rte: rte, e: Math.min(1, Math.sqrt(rte / BE_ZA_RHO)), pv: getal(c && c.pvEff, 97, 1, 100) / 100};
   }
+  // Het rendement (fractie) als tekst: hele procenten zonder decimaal, anders één (87,5). Eerst afronden: 0,57 × 100 % 1
+  // is door de drijvende komma niet nul en gaf "57,0%" (review 22-12-2026).
+  function beOvRteTekst(rte) { var p = Math.round(rte * 1000) / 10, d = p % 1 ? 1 : 0; return p.toLocaleString('nl-NL', {minimumFractionDigits: d, maximumFractionDigits: d}); }
   // De rekenwijze die bij de instellingen hoort (zie boven).
   function beOvMethode(c) { return c && c.meting === 'net' ? 'net' : c && c.verlies === 'model' ? 'model' : 'omvormer'; }
-  // 7.7: omvormerverlies bij laden en ontladen, voor Resultaten (beVerliesResultaten) en de popup van "Resultaat
-  // vandaag". Van wat de accu laadt komt (100 − rendement)% niet terug: het rendement laden en ontladen samen uit
-  // "Tarieven en verliezen" (compare.rte, standaard 85%, dus 15% verlies; één aanname voor beide functies, keuze van de
-  // beheerder op 10-12-2026). Het verlies kost dat deel van de geladen kWh tegen de gemiddelde inkoopprijs zoals de
-  // regels ernaast die tonen.
-  // De spread staat in dezelfde prijzen als de rest van het overzicht (keuze van de beheerder, 10-12-2026): hoeveel de
-  // verkoopprijs boven de inkoopprijs moest liggen om na het verlies quitte te spelen. Balans rekent per kWh
-  // markt × 1,21 + € 0,02 bij inkoop en markt × 1,21 − € 0,02 bij verkoop (boek() in actueelProjectieBereken; de € 0,02
-  // is incl. btw, € 0,0165 zonder), en all-in komt daar aan beide kanten energiebelasting bij (actueelAllin, saldering).
-  // stand:
-  // - 'allin' (popup all-in) en 'balans' (Resultaten: Balans' gemiddelde prijzen, incl. btw en opslag): de opslag zit al
-  //   in beide prijzen. Quitte bij verkoopprijs P / rte, spread P × v / rte (v = verliesdeel). In marktprijs incl. btw
-  //   is dat die spread + 2 × € 0,02 (spreadMarkt, voor de tooltip).
-  // - 'kaal' (popup kaal): kale marktprijs zonder btw en opslag. Per ingekochte kWh kost het P + € 0,02 / 1,21; quitte
-  //   bij verkoop (P + € 0,02 / 1,21) / rte + € 0,02 / 1,21, spread (P + € 0,02 / 1,21) × v / rte + 2 × € 0,02 / 1,21.
-  // Het bedrag zit al in import en export en telt niet extra.
-  function beVerlies(geladenKwh, inkoopprijs, stand) {
-    var rte = beOvVerliesModel(beOvSettings.compare).rte, deel = 1 - rte, kaal = stand === 'kaal', opslag = kaal ? OPSLAG / BTW : OPSLAG;
+  // 7.9: de regels van een kalenderjaar voor de all-in prijzen. Tot en met 2026 geldt saldering: teruglevering met btw
+  // en, als het contract saldeert, met de energiebelasting terug. Vanaf 2027 stopt de saldering (Kamerbrief Financiën
+  // 7-12-2026, kenmerk 2026-0000498712: "Per 1 januari 2027 stopt de salderingsregeling"): teruglevering zonder
+  // energiebelasting en zonder btw (Balans bevestigde de beheerder op 10-12-2026 dat er geen btw op teruglevering is),
+  // de opslag gaat er dan zonder btw af. Wel corrigeert Balans dan de dubbele energiebelasting bij een thuisbatterij
+  // (beCorrectieVolume; ook door Balans bevestigd, 10-12-2026; standaard aan, uit te zetten bij Tarieven en verliezen).
+  // Het jaar is het Nederlandse kalenderjaar. Op 1 januari geldt in Nederland altijd UTC+1, dus het UTC-jaar van
+  // t + 1 uur is het Nederlandse jaar; de paginascripts rekenen op dezelfde manier.
+  var BE_CORR_FACTOR = 1.1;
+  function beJaarOp(t) { return String(new Date((beOvFinite(t) ? t : Date.now()) + 3600000).getUTCFullYear()); }
+  // Energiebelasting excl. btw per kWh (schijf 1): de jaartarieven van Financieel, anders EB_JAAR, anders het laatste
+  // eerdere jaar daarin.
+  function beEbJaar(jaar) {
+    var r = typeof beOvSettings === 'object' && beOvSettings ? beOvSettings.rates : null;
+    if (r && beOvFinite(r[jaar]) && r[jaar] >= 0) return r[jaar];
+    if (beOvFinite(EB_JAAR[jaar])) return EB_JAAR[jaar];
+    var eerder = Object.keys(EB_JAAR).filter(function (y) { return y < jaar; }).sort().pop();
+    return eerder ? EB_JAAR[eerder] : EB_BASIS;
+  }
+  // {jaar, ebBtw (EB incl. btw), oud (tot en met 2026), saldeert, correctie (correctie thuisbatterij aan), factor
+  // (verliescorrectiefactor)}.
+  function beJaarRegels(jaar) {
+    var s = typeof beOvSettings === 'object' && beOvSettings ? beOvSettings : {}, c = s.compare || {}, oud = jaar < '2027';
+    // Incl. btw afgerond op vijf decimalen, zoals Balans factureert (2026: € 0,11085; jaarafrekening, zie 6.7).
+    // saldeert: tot en met 2026 altijd, zoals Actueel tot 7.7 rekende (ACTUEEL_SALDEERT). De instelling "Saldering volgens
+    // jouw contract" van Financieel geldt alleen voor de afrekening daar (beOvCalculate, beOvDagstand).
+    return {jaar: jaar, ebBtw: Math.round(beEbJaar(jaar) * BTW * 1e5) / 1e5, oud: oud, saldeert: oud, correctie: !oud && c.ebCorrectie !== false,
+      factor: beOvFinite(c.corrFactor) && c.corrFactor >= 1 && c.corrFactor <= 2 ? c.corrFactor : BE_CORR_FACTOR};
+  }
+  // Kale marktprijs (excl. btw) naar wat een kWh met Balans all-in kost of oplevert, en terug.
+  function beAllin(kaal, isExport, j) {
+    if (!isExport) return kaal * BTW + OPSLAG + j.ebBtw;
+    return j.oud ? kaal * BTW - OPSLAG + (j.saldeert ? j.ebBtw : 0) : kaal - OPSLAG / BTW;
+  }
+  function beKaalUit(allin, isExport, j) {
+    if (!isExport) return (allin - OPSLAG - j.ebBtw) / BTW;
+    return j.oud ? (allin + OPSLAG - (j.saldeert ? j.ebBtw : 0)) / BTW : allin + OPSLAG / BTW;
+  }
+  // 7.9: correctie van de dubbele energiebelasting bij een thuisbatterij, vanaf 2027. De methode die TNO voor Zonneplan
+  // beoordeelde (TNO-memo "Correctie dubbele energiebelasting thuisbatterijen", 7-12-2026, p. 3), met kwartierdata van
+  // de slimme meter en een meter op de accu:
+  //   per kwartier  opladen_vanuit_net = min(afname, laden),  ontladen_naar_net = min(teruglevering, ontladen)
+  //   per periode   correctievolume = min(verliescorrectiefactor × Σ ontladen_naar_net, Σ opladen_vanuit_net)
+  // Over dat volume is geen energiebelasting verschuldigd, en dus ook geen btw over die belasting. De memo stelt een
+  // maand als periode voor; de factor stelt de overheid jaarlijks vast (de memo rekent met 1,10, hier de standaard).
+  // De Kamerbrief van 7-12-2026 laat de methode aan de leverancier ("Er is niet één methode"); welke Balans gebruikt,
+  // is niet bekend. Zonnestroom die wordt teruggeleverd terwijl de accu niet ontlaadt, telt niet mee; per periode nooit
+  // meer dan wat er uit het net in de accu ging.
+  // Kwartierreeksen in kWh (of alle in Wh); geeft {laad, ont} in dezelfde eenheid.
+  function beCorrectieKwartieren(afname, terug, laden, ontladen) {
+    var uit = {laad: 0, ont: 0};
+    for (var n = 0; n < afname.length; n++) { uit.laad += Math.min(afname[n], laden[n]); uit.ont += Math.min(terug[n], ontladen[n]); }
+    return uit;
+  }
+  function beCorrectieVolume(laad, ont, factor) { return Math.max(0, Math.min(factor * ont, laad)); }
+  // 7.7, aangepast in 7.9: omvormerverlies bij laden en ontladen, voor Resultaten (beVerliesResultaten) en de popup van
+  // "Resultaat vandaag". Van wat de accu laadt komt (100 − rendement)% niet terug: het rendement laden en ontladen samen
+  // uit "Tarieven en verliezen" (compare.rte, standaard 85%). Het verlies kost dat deel van de geladen kWh tegen de
+  // gemiddelde inkoopprijs zoals de regels ernaast die tonen; het bedrag zit al in import en export en telt niet extra.
+  // De spread voor quitte (7.9, keuze van de beheerder op 10-12-2026: kaal en all-in moeten hetzelfde oordeel geven):
+  // altijd all-in berekend en dan omgerekend naar de prijzen van het overzicht. Een kWh uit het net kost all-in P; er
+  // komt rte terug; vanaf 2027 met correctie vervalt de energiebelasting op k = min(factor × rte, 1) van die kWh. Quitte
+  // bij een all-in verkoopprijs Q = (P − k × EB) / rte; tot en met 2026 is k = 0, want de saldering geeft de
+  // energiebelasting bij verkoop al terug. Bij precies die spread speel je quitte; pas daarboven is er winst.
+  // stand: 'allin' (popup all-in), 'kaal' (popup kaal: kale marktprijs, excl. btw, opslag en energiebelasting) of
+  // 'balans' (Resultaten: Balans' gemiddelde prijzen, incl. btw en € 0,02 opslag, zonder energiebelasting). jaar: het
+  // kalenderjaar van de prijzen (standaard dit jaar).
+  /* 7.9: de verliezen van een periode in drie delen (verzoek van de beheerder, 21-12-2026). Tot 7.8 telde alleen
+   * (100% − rendement) van wat de accu laadde: het hele verlies van heen en terug, geboekt bij het laden. Over een
+   * volle cyclus klopt dat, per dag of per 24 uur niet: op 21-12-2026 ging de accu van 94% naar 33%, en de verliezen
+   * bij het ontladen van stroom die de dag ervoor was geladen stonden nergens. Ook stond de 15% op wat de accuteller
+   * meldt (ná het laadverlies), en ontbrak het stilstandsverbruik.
+   * laadDc en ontDc = wat de accutellers in de periode laadden en ontlaadden (kWh, aan de accuklemmen), uren = de duur,
+   * model = beOvVerliesModel (e = omzetting per richting, idle = stilstand in W; ρ = BE_ZA_RHO, de accu zelf):
+   * - laden: uit het net of van de panelen komt laadDc / e, de accu krijgt laadDc: verlies laadDc × (1/e − 1);
+   * - ontladen: de accu geeft ontDc af en verliest daarvoor zelf ontDc × (1/ρ − 1); als wisselstroom komt er ontDc × e
+   *   uit: samen ontDc × (1/ρ − e). Laden en weer ontladen van dezelfde stroom geeft samen precies 1 − rendement;
+   * - stilstand: idle × uren, los van laden en ontladen (het rendement is zonder stilstand).
+   * Over het stilstandsverbruik van de omvormer (Deye SUN-12K-SG04LP3-EU) bestaat geen opgave van de fabrikant;
+   * metingen van gebruikers lopen van 72–85 W tot 120–150 W met een stroomtang (akkudoktor.net, gelezen 21-12-2026).
+   * Op de installatie van de beheerder bleef bij ontladen zonder zon, over 25 uur metingen, bij 0,5 tot 2 kW een vast
+   * verlies van rond de 85 W over, waarvan ongeveer 70 W niet met het vermogen meegroeit; de standaard van 75 W past
+   * daarbij. Dezelfde metingen gaven bij 11–12 kW 7% verlies bij laden en 3,7% bij ontladen (omvormer, zonder de accu
+   * zelf): het model verdeelt het rendement gelijk over beide richtingen, de omvormer doet dat niet precies. */
+  function beVerliesDelen(laadDc, ontDc, uren, model) {
+    var e = model.e, laad = laadDc > 0 ? laadDc * (1 / e - 1) : 0, ont = ontDc > 0 ? ontDc * (1 / BE_ZA_RHO - e) : 0, stil = uren > 0 ? model.idle * uren / 1000 : 0;
+    return {laad: laad, ont: ont, stil: stil, kwh: laad + ont + stil, laadAc: laadDc > 0 ? laadDc / e : 0, ontAc: ontDc > 0 ? ontDc * e : 0, uren: uren > 0 ? uren : 0, idle: model.idle};
+  }
+  function beVerlies(geladenKwh, inkoopprijs, stand, jaar) {
+    var rte = beOvVerliesModel(beOvSettings.compare).rte, deel = 1 - rte, j = beJaarRegels(jaar || beJaarOp());
+    stand = stand === 'kaal' || stand === 'allin' ? stand : 'balans';
     var kwh = beOvFinite(geladenKwh) && geladenKwh > 0 ? geladenKwh * deel : 0, p = beOvFinite(inkoopprijs) ? inkoopprijs : null;
-    var kost = p === null ? null : kaal ? p + opslag : p;
-    return {pct: Math.round(deel * 1000) / 10, kwh: kwh, prijs: p, eur: p === null ? null : kwh * p, stand: kaal ? 'kaal' : stand === 'allin' ? 'allin' : 'balans',
-      opslag: opslag, spreadVerlies: kost === null ? null : kost * deel / rte, spreadOpslag: kaal ? 2 * opslag : 0,
-      spread: kost === null ? null : kost * deel / rte + (kaal ? 2 * opslag : 0),
-      quitte: kost === null ? null : kost / rte + (kaal ? opslag : 0),
-      spreadMarkt: kost === null || kaal ? null : kost * deel / rte + 2 * OPSLAG};
+    var k = j.correctie ? Math.min(j.factor * rte, 1) : 0;
+    var uit = {pct: Math.round(deel * 1000) / 10, kwh: kwh, prijs: p, eur: p === null ? null : kwh * p, stand: stand, jaar: j.jaar, regels: j, rte: rte, k: k,
+      allinP: null, allinQ: null, spreadAllin: null, quitte: null, spread: null};
+    if (p === null) return uit;
+    // Naar all-in: kaal via de formule van het jaar; Balans' prijzen missen alleen de energiebelasting.
+    var P = stand === 'allin' ? p : stand === 'kaal' ? beAllin(p, false, j) : p + j.ebBtw, Q = (P - k * j.ebBtw) / rte;
+    uit.allinP = P; uit.allinQ = Q; uit.spreadAllin = Q - P;
+    uit.quitte = stand === 'allin' ? Q : stand === 'kaal' ? beKaalUit(Q, true, j) : j.oud ? Q - (j.saldeert ? j.ebBtw : 0) : Q;
+    uit.spread = uit.quitte - p;
+    // Met correctie valt de energiebelasting op het verlies binnen de factor ook weg (alleen all-in telt die belasting).
+    if (stand === 'allin' && k > rte && geladenKwh > 0) uit.eur -= geladenKwh * (k - rte) * j.ebBtw;
+    return uit;
   }
   // De eenheid achter het bedrag en de opbouw van de spread in woorden, voor de tooltips.
   function beVerliesSpreadEenheid(v) {
-    return v.stand === 'kaal' ? ' / kWh kaal, incl. opslag' : v.stand === 'allin' ? ' / kWh all-in, incl. opslag' : ' / kWh incl. btw en opslag';
+    return v.stand === 'kaal' ? ' / kWh kaal' : v.stand === 'allin' ? ' / kWh all-in' : ' / kWh incl. btw en opslag';
   }
   function beVerliesSpreadTekst(v) {
-    if (v.stand === 'kaal') return beVerliesEuro(v.spreadVerlies, 3) + ' door het verlies + ' + beVerliesEuro(v.spreadOpslag, 3) +
-      ' opslag (€ 0,0165 bij inkoop en € 0,0165 bij verkoop, zonder btw) = ' + beVerliesEuro(v.spread, 3) + ' per kWh op de kale marktprijs. ' +
-      'Inkoop gemiddeld ' + beVerliesEuro(v.prijs, 3) + ' kaal, quitte bij verkoop vanaf ' + beVerliesEuro(v.quitte, 3) + ' kaal. Zonder btw en energiebelasting.';
-    var naam = v.stand === 'allin' ? 'all-in' : '';
-    return 'De ' + (naam ? naam + ' ' : '') + 'verkoopprijs moest minstens ' + beVerliesEuro(v.spread, 3) + ' per kWh boven de ' + (naam ? naam + ' ' : '') +
-      'inkoopprijs liggen: inkoop gemiddeld ' + beVerliesEuro(v.prijs, 3) + ', quitte bij verkoop vanaf ' + beVerliesEuro(v.quitte, 3) + '. ' +
-      'De opslag van € 0,02 bij inkoop en bij verkoop zit al in deze prijzen; op de marktprijs incl. btw is de spread ' + beVerliesEuro(v.spreadMarkt, 3) +
-      ' (' + beVerliesEuro(v.spread, 3) + ' verlies + € 0,040 opslag).' + (v.stand === 'allin' ? ' All-in telt energiebelasting op inkoop en verkoop (saldering).' : '');
+    var j = v.regels, eenheid = v.stand === 'kaal' ? ' kaal' : v.stand === 'allin' ? ' all-in' : '';
+    var t = 'Quitte bij een verkoopprijs vanaf ' + beVerliesEuro(v.quitte, 3) + eenheid + ', ' + beVerliesEuro(v.spread, 3) + ' boven de gemiddelde inkoopprijs van ' +
+      beVerliesEuro(v.prijs, 3) + eenheid + '; daarboven is er winst. Van elke kWh uit het net komt ' + beOvGetal(v.rte * 100, 0) + '% terug. ';
+    t += j.oud ? (j.saldeert ? 'Met saldering krijg je bij verkoop de energiebelasting terug, maar niet over wat verloren gaat. '
+      : 'Zonder saldering krijg je bij verkoop geen energiebelasting terug. ')
+      : j.correctie ? 'Vanaf 2027 geen saldering; de correctie voor de thuisbatterij geeft de energiebelasting terug over ' + beOvGetal(v.k * 100, 0) +
+        '% van de ingekochte kWh (verliescorrectiefactor ' + beOvGetal(j.factor, 2) + '). Teruglevering zonder btw. '
+      : 'Vanaf 2027 geen saldering en (volgens je instellingen) geen correctie voor de thuisbatterij: de energiebelasting op de ingekochte kWh blijft. Teruglevering zonder btw. ';
+    t += 'All-in: inkoop ' + beVerliesEuro(v.allinP, 3) + ', quitte vanaf ' + beVerliesEuro(v.allinQ, 3) + ' (€ 0,02 opslag bij inkoop en bij verkoop, energiebelasting ' + j.jaar + ' € ' +
+      beOvGetal(j.ebBtw, 4) + ' incl. btw).';
+    if (v.stand === 'kaal') t += ' Omgerekend naar de kale marktprijs, zodat kaal en all-in hetzelfde oordeel geven.';
+    if (v.stand === 'balans') t += ' Omgerekend naar Balans’ prijzen (incl. btw en opslag, zonder energiebelasting).';
+    return t;
   }
   // Bedrag in euro's met n decimalen; een min als '−'.
   function beVerliesEuro(n, decimalen) {
@@ -14467,8 +14912,9 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     }
     var v0 = beVerlies(0, null, 'balans'), uitleg = 'Van wat de accu laadt, komt ' + v0.pct.toLocaleString('nl-NL') + '% niet terug bij het ontladen ' +
       '(rendement laden en ontladen samen, in te stellen in Financieel bij Tarieven en verliezen). Kosten = verloren kWh × gemiddelde ' +
-      'inkoopprijs van die periode; het bedrag zit al in het resultaat. Spread = hoeveel de gemiddelde verkoopprijs boven de gemiddelde ' +
-      'inkoopprijs moest liggen om na het verlies quitte te spelen, in de prijzen van de kolom Gem. prijs (incl. btw en de opslag van € 0,02 ' +
+      'inkoopprijs van die periode; het bedrag zit al in het resultaat. Spread voor quitte = hoeveel de gemiddelde verkoopprijs boven de gemiddelde ' +
+      'inkoopprijs moest liggen om na het verlies quitte te spelen; daarboven is er winst. All-in berekend (ook de energiebelasting op wat verloren gaat, en ' +
+      'vanaf 2027 zonder saldering maar met de correctie thuisbatterij) en uitgedrukt in de prijzen van de kolom Gem. prijs (incl. btw en de opslag van € 0,02 ' +
       'bij inkoop en bij verkoop, zonder energiebelasting).';
     if (!eigenKop || eigenKop.previousElementSibling !== koppen[iAccu]) {
       if (!eigenKop) { eigenKop = document.createElement('th'); eigenKop.scope = 'col'; eigenKop.setAttribute('data-be-verlies', ''); }
@@ -14488,15 +14934,15 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       if (cellen.length !== koppen.length) { if (eigen) eigen.remove(); return; }
       var geladen = beVerliesGetal(beVerliesEersteRegel(cellen[iAccu])), prijs = beVerliesGetal(beVerliesEersteRegel(cellen[iPrijs]));
       // De gemiddelde inkoopprijs in deze tabel is incl. btw en € 0,02 opslag, zoals Balans erboven vermeldt.
-      var v = beVerlies(geladen, prijs, 'balans'), html, titel;
+      var periode = /^(\d{4})-/.exec(r.getAttribute('data-period') || ''), v = beVerlies(geladen, prijs, 'balans', periode ? periode[1] : null), html, titel;
       if (geladen === null || geladen < 0.05) { html = '—'; titel = geladen === null ? 'Geen laadgegevens.' : 'Niet geladen.'; }
       else {
         html = v.kwh.toLocaleString('nl-NL', {minimumFractionDigits: 1, maximumFractionDigits: 1}) + ' kWh' + (v.eur === null ? '' : ' · ' + beVerliesEuro(v.eur, 2)) +
-          '<br><span class="text-muted">' + (v.spread === null ? 'spread: geen inkoopprijs' : 'spread ≥ ' + beVerliesEuro(v.spread, 3) + beVerliesSpreadEenheid(v)) + '</span>';
+          '<br><span class="text-muted">' + (v.spread === null ? 'quitte: geen inkoopprijs' : 'quitte bij spread ' + beVerliesEuro(v.spread, 3) + beVerliesSpreadEenheid(v)) + '</span>';
         titel = v0.pct.toLocaleString('nl-NL') + '% van ' + geladen.toLocaleString('nl-NL', {minimumFractionDigits: 1}) + ' kWh geladen = ' +
           v.kwh.toLocaleString('nl-NL', {maximumFractionDigits: 2}) + ' kWh verloren' +
           (v.eur === null ? '.' : ', × ' + beVerliesEuro(prijs, 3) + ' inkoop = ' + beVerliesEuro(v.eur, 2) +
-            '. Spread: ' + beVerliesSpreadTekst(v));
+            '. ' + beVerliesSpreadTekst(v));
       }
       if (!eigen) { eigen = document.createElement('td'); eigen.setAttribute('data-be-verlies', ''); }
       if (eigen.previousElementSibling !== cellen[iAccu]) cellen[iAccu].after(eigen);
@@ -14633,21 +15079,99 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     for (n = 0; n < bronnen.length; n++) if ((v = buur(bronnen[n], false)) !== null) return v;
     return 0;
   }
-  // Het kale leveringstarief (incl. btw, zonder energiebelasting) van het vaste vergelijkingscontract. Een aanbod
-  // noemt het tarief meestal inclusief energiebelasting; tariefJaar zegt van welk jaar die belasting is, of 'kaal'
-  // als er geen energiebelasting in zit. Zonder bekend jaartarief: NaN, en de kolom toont "Nog onbekend".
-  function beOvCmpKaal(settings) {
-    var c = settings.compare, eb = settings.rates ? settings.rates[c.tariefJaar] : undefined;
-    if (c.tariefJaar === 'kaal') return c.tarief;
-    return beOvFinite(eb) && eb >= 0 ? c.tarief - eb * BTW : NaN;
+  /* 7.9: het vaste contract zoals je het bij de start van je contract had kunnen afsluiten (keuze van de beheerder,
+   * 21-12-2026: vanaf januari 2025, alleen 1 jaar vast). Per maand de mediaan van het aanbod aan nieuwe vaste
+   * stroomcontracten van hooguit 1 jaar, enkeltarief, per kWh inclusief energiebelasting en btw, gemeten op de
+   * eerste dag van de maand: ACM, Monitor Consumentenmarkt Energie, pagina "Prijstrends", reeks "Vast ≤ 1 jaar"
+   * (public.tableau.com/views/MonitorConsumentenmarktEnergie/Prijstrends), afgelezen op 21-12-2026. Volgens ACM's
+   * uitleg bij de monitor rekent zij met de tarieven en het aanbod op de eerste dag van de maand. Dat de
+   * energiebelasting erin zit, blijkt uit de waarden zelf (zonder zou de levering ver boven CBS' gemiddelde
+   * leveringstarief liggen); het vastrecht zit er niet in. De ACM laat geen export toe: de tooltips geven twee
+   * decimalen (2025); voor 2026 is de derde decimaal uit de grafiek afgelezen en per punt tegen de tooltip
+   * gecontroleerd. Juli 2025 ligt in de grafiek onder een andere lijn; juni en augustus zijn 0,27. Een ACM-bericht
+   * van 8-4-2026 noemde 0,29 voor april 2026, de monitor zelf later 0,28 (0,283). Bijwerken bij elke release. */
+  var BE_VAST_ACM = {
+    '2025-01': 0.27, '2025-02': 0.27, '2025-03': 0.27, '2025-04': 0.27, '2025-05': 0.26, '2025-06': 0.27,
+    '2025-07': 0.27, '2025-08': 0.27, '2025-09': 0.26, '2025-10': 0.26, '2025-11': 0.26, '2025-12': 0.26,
+    '2026-01': 0.244, '2026-02': 0.247, '2026-03': 0.239, '2026-04': 0.283, '2026-05': 0.262, '2026-06': 0.270,
+    '2026-07': 0.267, '2026-08': 0.289, '2026-09': 0.293, '2026-10': 0.315, '2026-11': 0.348, '2026-12': 0.331
+  };
+  /* 7.9: dezelfde monitor, reeks "Vast ≥ 2 jaar" (verzoek van de beheerder, 21-12-2026: ook 2 jaar vast). De ACM
+   * splitst die reeks niet verder uit: het is de mediaan van alle vaste contracten van 2 jaar of langer; hier gerekend
+   * als een contract van 2 jaar. Afgelezen op 21-12-2026 zoals BE_VAST_ACM: 2025 uit de tooltips (twee decimalen; juni
+   * 2025 ligt onder de punten van 0,27 van twee andere reeksen en is daarom 0,27 genomen), 2026 met de derde decimaal
+   * uit de grafiek, per punt tegen de tooltip gecontroleerd (juni 2026 was in de grafiek niet goed te lezen: de tooltip). */
+  var BE_VAST_ACM2 = {
+    '2025-01': 0.27, '2025-02': 0.27, '2025-03': 0.27, '2025-04': 0.26, '2025-05': 0.26, '2025-06': 0.27,
+    '2025-07': 0.27, '2025-08': 0.27, '2025-09': 0.26, '2025-10': 0.25, '2025-11': 0.26, '2025-12': 0.27,
+    '2026-01': 0.251, '2026-02': 0.251, '2026-03': 0.242, '2026-04': 0.271, '2026-05': 0.253, '2026-06': 0.27,
+    '2026-07': 0.253, '2026-08': 0.269, '2026-09': 0.273, '2026-10': 0.288, '2026-11': 0.309, '2026-12': 0.293
+  };
+  function beOvVastAcmBron(c) { return !!c && (c.vastBron === 'acm' || c.vastBron === 'acm2'); }
+  // Het ACM-tarief voor dag (JJJJ-MM-DD; leeg = vandaag): dat van de maand waarin het contract van die dag begint.
+  // bron 'acm': een jaarcontract, op elke jaardag verlengd tegen het aanbod van dat moment; 'acm2': een contract van
+  // twee jaar, om de twee jaar verlengd. Staat die maand niet in de tabel, dan de laatste eerdere maand, of de oudste
+  // (buiten = 'later' of 'eerder'). jaar = het jaar van de energiebelasting die erin zit; eind = de laatste dag.
+  function beOvVastAcm(dag, bron) {
+    var twee = bron === 'acm2', tabel = twee ? BE_VAST_ACM2 : BE_VAST_ACM, ct = beOvContract(dag || iso(new Date())), begin = ct.begin, eind = ct.end;
+    if (twee) { var n = ct.index - ct.index % 2, st = iso(cfg.start); begin = beOvAnniversary(st, n); eind = beOvAdd(beOvAnniversary(st, n + 2), -1); }
+    var maand = begin.slice(0, 7), lijst = Object.keys(tabel).sort();
+    var eerder = lijst.filter(function (m) { return m <= maand; }), gebruikt = eerder.length ? eerder[eerder.length - 1] : lijst[0];
+    return {begin: begin, eind: eind, twee: twee, maand: maand, gebruikt: gebruikt, buiten: gebruikt === maand ? '' : gebruikt < maand ? 'later' : 'eerder',
+      tarief: tabel[gebruikt], jaar: gebruikt.slice(0, 4)};
+  }
+  // Het kale leveringstarief (incl. btw, zonder energiebelasting) van het vaste vergelijkingscontract op dag (leeg =
+  // vandaag; alleen van belang bij vastBron 'acm'). Een aanbod noemt het tarief meestal inclusief energiebelasting;
+  // tariefJaar zegt van welk jaar die belasting is, of 'kaal' als er geen energiebelasting in zit. Zonder bekend
+  // jaartarief: NaN, en de kolom toont "Nog onbekend". vastPlus schuift het tarief op (alleen voor het omslagpunt).
+  function beOvCmpKaal(settings, dag) {
+    var c = settings.compare, plus = beOvFinite(c.vastPlus) ? c.vastPlus : 0, tarief = c.tarief, jaar = c.tariefJaar;
+    if (beOvVastAcmBron(c)) { var a = beOvVastAcm(dag, c.vastBron); tarief = a.tarief; jaar = a.jaar; }
+    else if (jaar === 'kaal') return tarief + plus;
+    var eb = settings.rates ? settings.rates[jaar] : undefined;
+    return beOvFinite(eb) && eb >= 0 ? tarief - eb * BTW + plus : NaN;
+  }
+  // 7.9: dezelfde instellingen met de andere looptijd van het ACM-contract (1 jaar vast tegenover 2 jaar of langer), of
+  // niets bij een eigen tarief. Voor de tweede regel en de tweede tegel van het vaste contract.
+  function beOvVastAnder(settings) {
+    var c = settings && settings.compare;
+    return c && beOvVastAcmBron(c) ? Object.assign({}, settings, {compare: Object.assign({}, c, {vastBron: c.vastBron === 'acm2' ? 'acm' : 'acm2'})}) : null;
+  }
+  function beOvVastLooptijd(c) { return c && c.vastBron === 'acm2' ? '2 jaar vast' : c && c.vastBron === 'acm' ? '1 jaar vast' : 'vast contract'; }
+  // 7.9: het vaste contract van de vergelijking in een paar woorden, voor de tegel en de tabel van vandaag (verzoek van
+  // de beheerder, 21-12-2026: laat zien met welk contract en welke verliezen is gerekend): welke looptijd, wanneer
+  // afgesloten en tegen welk tarief (incl. energiebelasting en btw), of het eigen tarief.
+  function beOvVastKort(settings, van, tot) {
+    var c = settings && settings.compare;
+    if (!c) return '';
+    if (!beOvVastAcmBron(c)) return 'eigen tarief € ' + beOvGetal(c.tarief, 4) + (c.tariefJaar === 'kaal' ? ' kaal' : '');
+    return (c.vastBron === 'acm2' ? '2 jaar of langer vast' : '1 jaar vast') + ', afgesloten ' + beOvVastAcmRegels(settings, van, tot).map(function (r) {
+      return beOvDagTekst(r.begin) + ' ' + r.begin.slice(0, 4) + ' voor € ' + beOvGetal(r.tarief, 3) + (r.buiten ? ' (mediaan van ' + r.naam + ')' : '');
+    }).join(' en ');
+  }
+  // 7.9: de contracten (van één of twee jaar) in [van, tot] met hun ACM-tarief, voor de uitleg (hooguit zes).
+  var beOvMaandNaam = new Intl.DateTimeFormat('nl-NL', {month: 'long', year: 'numeric', timeZone: 'UTC'});
+  function beOvVastAcmRegels(settings, van, tot) {
+    var uit = [], dag = van;
+    for (var i = 0; i < 6 && dag <= tot; i++) {
+      var a = beOvVastAcm(dag, settings.compare.vastBron);
+      uit.push(Object.assign(a, {kaal: beOvCmpKaal(settings, dag), naam: beOvMaandNaam.format(new Date(a.gebruikt + '-01T12:00:00Z'))}));
+      dag = beOvAdd(a.eind, 1);
+    }
+    return uit;
+  }
+  function beOvVastAcmTekst(r) {
+    return (r.twee ? 'contract van twee jaar vanaf ' : 'contractjaar vanaf ') + beOvDagTekst(r.begin) + ' ' + r.begin.slice(0, 4) + ': ACM-mediaan ' + (r.twee ? '2 jaar of langer vast' : '1 jaar vast') + ' van ' + r.naam +
+      (r.buiten === 'later' ? ' (nieuwste bekende maand; die van ' + beOvMaandNaam.format(new Date(r.maand + '-01T12:00:00Z')) + ' volgt in een volgende versie)' : r.buiten === 'eerder' ? ' (oudste bekende maand)' : '') +
+      ', € ' + beOvGetal(r.tarief, 3) + ' incl. energiebelasting ' + r.jaar + ' en btw' + (beOvFinite(r.kaal) ? ' = € ' + beOvGetal(r.kaal, 4) + ' levering' : '');
   }
   // Wat één kWh erbij of eraf kost en oplevert op de twee vergelijkingscontracten, incl. energiebelasting en btw.
   // Voor de dagstand op Actueel en voor het rekenvoorbeeld bij de instellingen. Vóór 2027 telt teruglevering als
   // gesaldeerd (een huis zonder accu mag tot 2027 alles salderen tot zijn afname); de terugleverkosten gelden over
   // alle teruglevering. Vanaf 2027: vergoeding min kosten, zonder btw en zonder energiebelasting terug.
   // Zelfde regels als beOvZonderAccuRijen met beOvCalculate voor een jaar met meer afname dan teruglevering.
-  function beOvCmpTarief(settings, jaar) {
-    var c = settings.compare, eb = settings.rates ? settings.rates[jaar] : undefined, kaal = beOvCmpKaal(settings);
+  function beOvCmpTarief(settings, jaar, dag) {
+    var c = settings.compare, eb = settings.rates ? settings.rates[jaar] : undefined, kaal = beOvCmpKaal(settings, dag);
     if (!beOvFinite(eb) || eb < 0 || !beOvFinite(kaal)) return null;
     var ebBtw = eb * BTW, oud = jaar < '2027', kosten = beOvCmpJaar(c.feedCost, jaar, beOvDefault.compare.feedCost);
     var teken = c.dynFeeTerug === 'af' ? -1 : c.dynFeeTerug === 'geen' ? 0 : 1;
@@ -14664,7 +15188,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   // het vaste contract loopt over precies die dagen. settings = de instellingen voor het huis zonder accu (zie
   // beOvZonderInstellingen).
   function beOvZonderAccuRijen(rows, settings, kwartier, prijzen, soort, alleen, methode) {
-    var c = settings.compare, groups = {}, model = beOvVerliesModel(c), kaal = beOvCmpKaal(settings);
+    var c = settings.compare, groups = {}, model = beOvVerliesModel(c);
     var cf = rows.filter(function (r) {
       return r.accuBekend === true && !r.voorlopig && !r.deelresultaat && !r.forecast && (!alleen || alleen.has(r.key));
     }).map(function (r) {
@@ -14699,7 +15223,8 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       return cf;
     }
     Object.keys(groups).forEach(function (k) {
-      var deel = saldeerDeel(k);
+      // 7.9: het vaste tarief kan per contractjaar verschillen (vastBron 'acm'); k is het begin van het contractjaar.
+      var deel = saldeerDeel(k), kaal = beOvCmpKaal(settings, k);
       // Gesaldeerde teruglevering telt tegen het leveringstarief, de rest tegen de terugleververgoeding; de
       // terugleverkosten gelden over alle teruglevering, ook het gesaldeerde deel. Vanaf 2027 wordt niet meer
       // gesaldeerd en geldt alleen vergoeding min kosten.
@@ -14756,7 +15281,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     function vastRijen(st) { return bereik(beOvCalculate(beOvZonderAccuRijen(bron, st, kwartier, prijzen, 'vast', dagen, meting), st)); }
     var vast = vastRijen(zonder);
     var dyn = dynKan ? bereik(beOvCalculate(beOvZonderAccuRijen(bron, zonder, kwartier, prijzen, 'dyn', dagen, meting), zonder)) : [];
-    var echt = bereik(beOvCalculate(bron.filter(function (r) { return dagen.has(r.key); }), settings));
+    var echt = bereik(beOvCalculate(bron.filter(function (r) { return dagen.has(r.key); }), settings, kwartier));
     // Dagen van dezelfde contractjaren die wel accugegevens hebben maar (nog) niet meedoen in de saldering.
     var contracten = jaren;
     // Opgehaald maar bij Balans onvolledig ({leeg}) telt apart: die dagen zijn niet op te halen.
@@ -14775,11 +15300,11 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     var ac = beOvSum(vast, 'ac'), uren = beOvSum(vast, 'uren'), verliesModel = beOvSum(vast, 'verliesModel');
     var verliesGemeten = n && vast.every(function (r) { return beOvFinite(r.verliesGemeten); }) ? beOvSum(vast, 'verliesGemeten') : null;
     var out = {days: n, meting: meting, metingTerugval: gewenst !== meting && n > 0, zonderVerbruik: zonderVerbruik, afwijkend: afwijkend,
-      afrr: beOvSum(echt, 'afrrVergoeding'), model: {idleW: model.idle, rte: Math.round(model.rte * 100)}, verbruik: verbruik,
+      afrr: beOvSum(echt, 'afrrVergoeding'), model: {idleW: model.idle, rte: Math.round(model.rte * 1000) / 10}, verbruik: verbruik,
       verliesModel: verliesModel, verliesGemeten: verliesGemeten, verliesKwh: meting === 'omvormer' ? verliesGemeten : verliesModel,
       verliesPerDag: uren && verliesGemeten !== null ? verliesGemeten / uren * 24 : null, verliesModelPerDag: uren ? verliesModel / uren * 24 : null,
       prijsOntbreekt: zonderPrijs, prijsDagen: prijsDagen, contractOntbreekt: buiten, contractOnvolledig: onvolledig,
-      met: null, vast: null, dyn: null, breakEven: null, balansVast: balans('balansVast'), balansDyn: balans('balansDynamisch'),
+      met: null, vast: null, dyn: null, breakEven: null, breakEvenPlus: null, balansVast: balans('balansVast'), balansDyn: balans('balansDynamisch'),
       zonOngecorrigeerd: meting !== 'net' ? vast.filter(function (r) { return !kwartier[r.key].z; }).length : 0, alt: null, dagen: []};
     // Lopen niet huis en panelen allemaal via de omvormer, dan is het gemeten verlies op de meeste dagen
     // onaannemelijk, of over het geheel negatief of te hoog (meer dan 6 kWh per dag plus 25% van de lading).
@@ -14793,9 +15318,13 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     // Alleen als genoeg kWh tegen dat tarief worden afgerekend (minstens een kwart van de afname): bij veel
     // gesaldeerde teruglevering zegt een klein verschil in euro's anders tientallen centen per kWh.
     if (out.vast && out.vast.bespaard !== null) {
-      var hoger = Object.assign({}, zonder, {compare: Object.assign({}, c, {tarief: c.tarief + 0.01})}), duurder = kolom(vastRijen(hoger), c.day);
+      var hoger = Object.assign({}, zonder, {compare: Object.assign({}, c, {vastPlus: (beOvFinite(c.vastPlus) ? c.vastPlus : 0) + 0.01})}), duurder = kolom(vastRijen(hoger), c.day);
       var helling = duurder ? (duurder.totaal - out.vast.totaal) / 0.01 : 0;
-      if (helling >= 0.25 * out.vast.imp * factor && helling > 0) out.breakEven = c.tarief - out.vast.bespaard / helling;
+      // 7.9: bij de ACM-mediaan verschilt het tarief per contractjaar; dan het omslagpunt als verschil met die mediaan.
+      if (helling >= 0.25 * out.vast.imp * factor && helling > 0) {
+        out.breakEvenPlus = -out.vast.bespaard / helling;
+        if (!beOvVastAcmBron(c)) out.breakEven = c.tarief + out.breakEvenPlus;
+      }
     }
     // Per dag: totale kosten (stroom plus vaste levering) in elke kolom.
     var perDag = {};
@@ -14803,6 +15332,11 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       x[1].forEach(function (r) { (perDag[r.key] || (perDag[r.key] = {key: r.key, met: null, vast: null, dyn: null}))[x[0]] = beOvFinite(r.result) && !r.onbekend ? -r.result + x[2] * factor : null; });
     });
     out.dagen = Object.keys(perDag).sort().map(function (k) { return perDag[k]; });
+    // 7.9: de andere looptijd van het vaste contract (1 of 2 jaar vast, ACM-mediaan), ter vergelijking.
+    if (!methode && beOvVastAcmBron(c) && out.vast && out.met) {
+      var andereBron = c.vastBron === 'acm2' ? 'acm' : 'acm2', andereKolom = kolom(vastRijen(Object.assign({}, zonder, {compare: Object.assign({}, c, {vastBron: andereBron})})), c.day);
+      if (andereKolom) out.altVast = {bron: andereBron, totaal: andereKolom.totaal, bespaard: andereKolom.totaal - out.met.totaal};
+    }
     // De andere verliesaanname, ter vergelijking: alleen zinvol als de omvormer het huis meet.
     if (!methode && meting !== 'net' && gewenst === meting) {
       var ander = beOvVergelijk(rows, settings, a, b, kwartier, prijzen, vandaag, meting === 'model' ? 'omvormer' : 'model');
@@ -14829,7 +15363,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   var beOvDatum = new Intl.DateTimeFormat('sv-SE', {timeZone: 'Europe/Amsterdam'});
   function beOvVandaag(rijen, start, tot, settings, prijs) {
     var c = settings.compare, model = beOvVerliesModel(c), methode = beOvMethode(c), net = methode !== 'omvormer', K = 900000, kw = {};
-    var uit = {meting: methode, imp: 0, exp: 0, laden: 0, ontladen: 0, dekking: 0, deel: true, vast: null, dyn: null, dynOntbreekt: 0, voorraad: null, laad: {}, kwartier: {}}, zonderAccuMs = 0;
+    var uit = {meting: methode, imp: 0, exp: 0, laden: 0, ontladen: 0, dekking: 0, deel: true, vast: null, dyn: null, dynOntbreekt: 0, voorraad: null, laad: {}, kwartier: {}, corr: null}, zonderAccuMs = 0, cw = {};
     function zonneLading(r) { return beOvFinite(r.l) && beOvFinite(r.p) ? Math.min(Math.max(0, -r.bo), Math.max(0, r.p - r.l)) : 0; }
     function huis(r) {
       if (!net) return r.l - r.p * model.pv - (beOvFinite(r.g) ? r.g : 0);
@@ -14850,7 +15384,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       var p = lijst[i - 1], q = lijst[i], dt = q.t - p.t, x = Math.max(start, p.t), y = Math.min(tot, q.t);
       if (!(dt > 0 && dt <= 300000) || y <= x) continue;
       var h1 = huis(p), h2 = huis(q), metAccu = beOvFinite(p.bo) && beOvFinite(q.bo), z1 = metAccu ? zonneLading(p) : 0, z2 = metAccu ? zonneLading(q) : 0;
-      var o1 = zon(p), o2 = zon(q), zonBekend = o1 === o1 && o2 === o2;
+      var o1 = zon(p), o2 = zon(q), zonBekend = o1 === o1 && o2 === o2, metNet = metAccu && beOvFinite(p.po) && beOvFinite(q.po);
       for (var links = x; links < y;) {
         var rechts = Math.min(y, (Math.floor(links / K) + 1) * K), slot = Math.floor(links / K) * K, vak = kw[slot] || (kw[slot] = {imp: 0, exp: 0, pv: 0, pvMis: false});
         tel(tussen(h1, h2, p.t, dt, links), tussen(h1, h2, p.t, dt, rechts), rechts - links, function (kwh) { if (kwh >= 0) vak.imp += kwh; else vak.exp -= kwh; });
@@ -14860,6 +15394,12 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
           tel(tussen(p.bo, q.bo, p.t, dt, links), tussen(p.bo, q.bo, p.t, dt, rechts), rechts - links, function (kwh) { if (kwh >= 0) uit.ontladen += kwh; else { uit.laden -= kwh; geladen -= kwh; } });
           if (geladen > 0) { var la = uit.laad[slot] || (uit.laad[slot] = {ac: 0, dc: 0}); uitZon = Math.min(uitZon, geladen); la.ac += (geladen - uitZon) / model.e; la.dc += uitZon; }
         }
+        // 7.9: voor de correctie thuisbatterij per kwartier afname en teruglevering (netmeter) en laden en ontladen (accu).
+        if (metNet) {
+          var cv = cw[slot] || (cw[slot] = {gi: 0, ge: 0, bc: 0, bd: 0});
+          tel(tussen(p.po, q.po, p.t, dt, links), tussen(p.po, q.po, p.t, dt, rechts), rechts - links, function (kwh) { if (kwh >= 0) cv.gi += kwh; else cv.ge -= kwh; });
+          tel(tussen(p.bo, q.bo, p.t, dt, links), tussen(p.bo, q.bo, p.t, dt, rechts), rechts - links, function (kwh) { if (kwh >= 0) cv.bd += kwh; else cv.bc -= kwh; });
+        }
         links = rechts;
       }
       if (!metAccu) zonderAccuMs += y - x;
@@ -14867,12 +15407,18 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     }
     var slots = Object.keys(kw).map(Number).sort(function (p, q) { return p - q; });
     slots.forEach(function (s) { uit.imp += kw[s].imp; uit.exp += kw[s].exp; });
+    // 7.9: opladen_vanuit_net en ontladen_naar_net van vandaag (beCorrectieKwartieren), in kWh.
+    var cs = Object.keys(cw).map(function (s) { return cw[s]; });
+    if (cs.length) uit.corr = beCorrectieKwartieren(cs.map(function (v) { return v.gi; }), cs.map(function (v) { return v.ge; }), cs.map(function (v) { return v.bc; }), cs.map(function (v) { return v.bd; }));
+    // 7.9: de kwartieren zelf, voor het beste plan over de afgelopen 24 uur (beOptVenster): huis = zonder accu
+    // {imp, exp, pv, pvMis}, net = netmeter en accu {gi, ge, bc, bd}, per kwartierstart, in kWh.
+    uit.ruw = {huis: kw, net: cw};
     if (!uit.dekking) return uit;
     uit.deel = tot - start - uit.dekking > 300000;
     // Ontbreekt het accuvermogen in meer dan vijf minuten aan metingen (kan alleen bij 'omvormer'), dan is de
     // inhoud van de accu onbekend; een kortere onderbreking telt als gat.
     if (zonderAccuMs <= 300000) uit.voorraad = (uit.laden - uit.ontladen / BE_ZA_RHO) / model.e;
-    var tarief = beOvCmpTarief(settings, beOvDatum.format(new Date(start)).slice(0, 4));
+    var startDag = beOvDatum.format(new Date(start)), tarief = beOvCmpTarief(settings, startDag.slice(0, 4), startDag);
     if (!tarief) return uit;
     uit.vast = uit.imp * tarief.vastAf - uit.exp * tarief.vastTerug;
     var dyn = 0;
@@ -14903,11 +15449,16 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   // lading niet mee in de kostprijs). Zonder inkoopprijs, of als
   // er vandaag niet geladen is (dan is stroom van gisteren gebruikt): de gemiddelde all-in inkoopprijs van vandaag,
   // of het vaste tarief als er nog niets is afgenomen. verschil > 0: met accu duurder.
-  function beOvDagstand(za, met, settings, jaar, prijsMet) {
-    var eb = settings.rates ? settings.rates[jaar] : undefined, tarief = beOvCmpTarief(settings, jaar);
+  function beOvDagstand(za, met, settings, jaar, prijsMet, dag) {
+    // dag (JJJJ-MM-DD; leeg = vandaag): voor het vaste tarief van het contractjaar van die dag (7.9).
+    var eb = settings.rates ? settings.rates[jaar] : undefined, tarief = beOvCmpTarief(settings, jaar, dag);
     if (!za || !(za.dekking > 0) || !beOvFinite(za.vast) || !beOvFinite(za.voorraad) || !tarief || !met || !['imp', 'exp', 'inkoop', 'verkoop'].every(function (k) { return beOvFinite(met[k]); })) return null;
     var ebBtw = eb * BTW, oud = jaar < '2027', model = beOvVerliesModel(settings.compare);
     var betaald = met.inkoop + met.imp * ebBtw - (oud ? met.verkoop + (settings.salderen ? met.exp * ebBtw : 0) : met.verkoop / BTW);
+    // 7.9: vanaf 2027 de correctie thuisbatterij over vandaag (za.corr uit beOvVandaag), met vandaag als periode.
+    var cr = settings.compare || {}, factor = beOvFinite(cr.corrFactor) && cr.corrFactor >= 1 && cr.corrFactor <= 2 ? cr.corrFactor : BE_CORR_FACTOR;
+    var corrKwh = !oud && cr.ebCorrectie !== false && za.corr ? beCorrectieVolume(za.corr.laad, za.corr.ont, factor) : 0;
+    betaald -= corrKwh * ebBtw;
     var prijs = met.imp > 0.05 ? (met.inkoop + met.imp * ebBtw) / met.imp : tarief.vastAf, prijsBron = met.imp > 0.05 ? 'inkoop' : 'vast', kost = 0, kwh = 0;
     Object.keys(za.laad || {}).forEach(function (s) {
       var l = za.laad[s], p = prijsMet ? prijsMet(+s) : null;
@@ -14917,7 +15468,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     });
     if (kwh > 0.05) { prijs = kost / kwh; prijsBron = 'laden'; }
     var voorraad = za.voorraad, voorraadEur = voorraad * prijs, kosten = betaald - voorraadEur;
-    return {betaald: betaald, voorraad: voorraad, voorraadEur: voorraadEur, prijs: prijs, prijsBron: prijsBron, kosten: kosten, tariefVast: tarief.vastAf,
+    return {betaald: betaald, corrKwh: corrKwh, corrEur: corrKwh * ebBtw, voorraad: voorraad, voorraadEur: voorraadEur, prijs: prijs, prijsBron: prijsBron, kosten: kosten, tariefVast: tarief.vastAf,
       vast: za.vast, dyn: beOvFinite(za.dyn) ? za.dyn : null, verschilVast: kosten - za.vast, verschilDyn: beOvFinite(za.dyn) ? kosten - za.dyn : null};
   }
   // 7.7: waartegen het verschil in accu-inhoud met middernacht telt (beOvDagstand.prijsBron), kort voor achter de prijs
@@ -15049,16 +15600,26 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     function euro(v, n) { return (v < 0 ? '− ' : '') + '€ ' + beOvGetal(Math.abs(v), n === undefined ? 2 : n); }
     var klok = beOvTijd.format(new Date(d.tot));
     var zonder = kwh(za.imp) + ' afname' + (za.exp >= 0.05 ? ', ' + kwh(za.exp) + ' teruglevering' : '');
+    // 7.9: met welk vast contract en welk verliesmodel is gerekend (alleen met de instellingen erbij).
+    var vandaagKey = beOvDatum.format(new Date(d.tot)), vastKort = settings && settings.compare ? beOvVastKort(settings, vandaagKey, vandaagKey) : '';
+    var vastNaam = 'Zonder accu, vast contract' + (vastKort ? ' (' + vastKort + ')' : ''), mv = settings && settings.compare ? beOvVerliesModel(settings.compare) : null;
+    // De andere looptijd (verzoek van de beheerder, 21-12-2026: ook 2 jaar vast in de tabel): dezelfde afname en
+    // teruglevering tegen het tarief van dat contract.
+    var ander = beOvVastAnder(settings), t2 = ander ? beOvCmpTarief(ander, d.jaar, vandaagKey) : null, vast2 = t2 && beOvFinite(za.imp) ? za.imp * t2.vastAf - za.exp * t2.vastTerug : null;
+    var vastNaam2 = vast2 !== null ? 'Zonder accu, vast contract (' + beOvVastKort(ander, vandaagKey, vandaagKey) + ')' : '', eerst2 = !!ander && settings.compare.vastBron === 'acm2';
+    function tweeVast(a, b) { return vast2 === null ? a : eerst2 ? b + a : a + b; }
     if (s) {
-      rijen += rij('Met accu betaald · ' + kwh(res.importKwh) + ' afname, ' + kwh(res.exportKwh) + ' teruglevering', beOvKostenTekst(s.betaald));
+      rijen += rij('Met accu betaald · ' + kwh(res.importKwh) + ' afname, ' + kwh(res.exportKwh) + ' teruglevering' + (s.corrEur > 0.005 ? ' · na ' + beOvGeld(s.corrEur) + ' correctie thuisbatterij' : ''), beOvKostenTekst(s.betaald));
       var vp = beOvVoorraadPrijsTekst(s);
       if (accu) rijen += s.voorraad > 0
         ? rij('Accu voller dan om middernacht · ≈ ' + kwh(s.voorraad) + ' × ' + euro(s.prijs, 3) + ' (' + vp.kort + ')', accu)
         : rij('Accu leger dan om middernacht · ≈ ' + kwh(-s.voorraad) + ' × ' + euro(s.prijs, 3) + ' (' + vp.kort + ')', accu);
       rijen += rij('Kosten van vandaag met accu', beOvKostenTekst(s.kosten), 'known-row') +
-        rij('Zonder accu, vast contract · ' + zonder + ' · ' + euro(s.tariefVast, 3) + ' per kWh', beOvKostenTekst(s.vast)) +
+        tweeVast(rij(vastNaam + ' · ' + zonder + ' · ' + euro(s.tariefVast, 3) + ' per kWh', beOvKostenTekst(s.vast)),
+          vast2 === null ? '' : rij(vastNaam2 + ' · ' + zonder + ' · ' + euro(t2.vastAf, 3) + ' per kWh', beOvKostenTekst(vast2))) +
         rij('Zonder accu, dynamisch contract' + dynGem, s.dyn === null ? 'prijzen volgen' : beOvKostenTekst(s.dyn)) +
-        rij('Met accu ten opzichte van vast', '<span class="' + beOvVerschilKlasse(-s.verschilVast) + '">' + beOvVerschilTekst(-s.verschilVast, '') + '</span>', 'known-row') +
+        tweeVast(rij('Met accu ten opzichte van ' + (vast2 === null ? 'vast' : beOvVastLooptijd(settings.compare)), '<span class="' + beOvVerschilKlasse(-s.verschilVast) + '">' + beOvVerschilTekst(-s.verschilVast, '') + '</span>', 'known-row'),
+          vast2 === null ? '' : rij('Met accu ten opzichte van ' + beOvVastLooptijd(ander.compare), '<span class="' + beOvVerschilKlasse(-(s.kosten - vast2)) + '">' + beOvVerschilTekst(-(s.kosten - vast2), '') + '</span>', 'known-row')) +
         rij('Met accu ten opzichte van dynamisch', s.verschilDyn === null ? 'prijzen volgen' : '<span class="' + beOvVerschilKlasse(-s.verschilDyn) + '">' + beOvVerschilTekst(-s.verschilDyn, '') + '</span>');
       if (Math.abs(s.voorraad) >= 0.05) uitleg.push((s.voorraad > 0
         ? 'De accu is nu voller dan om middernacht. Die stroom is vandaag al gekocht, maar wordt pas later gebruikt; daarom telt hij nog niet mee als kosten van vandaag.'
@@ -15066,12 +15627,13 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         (s.prijs < 0 ? ' De accu is geladen uit de panelen toen terugleveren geld kostte; daardoor is de waarde van die stroom negatief.' : '') +
         ' ' + ['Het verschil is geschat uit wat er vandaag in en uit de accu ging, niet uit het laadpercentage.', beOvVoorraadKwhZin(za, s), vp.zin].filter(Boolean).join(' '));
     } else {
-      rijen += rij('Zonder accu, vast contract · ' + zonder, beOvKostenTekst(za.vast)) + rij('Zonder accu, dynamisch contract' + dynGem, za.dyn === null ? 'prijzen volgen' : beOvKostenTekst(za.dyn));
+      rijen += tweeVast(rij(vastNaam + ' · ' + zonder, beOvKostenTekst(za.vast)), vast2 === null ? '' : rij(vastNaam2 + ' · ' + zonder, beOvKostenTekst(vast2))) + rij('Zonder accu, dynamisch contract' + dynGem, za.dyn === null ? 'prijzen volgen' : beOvKostenTekst(za.dyn));
       uitleg.push(d.reden === 'accu' ? 'In de metingen van vandaag ontbreekt een deel van het accuvermogen; zonder de inhoud van de accu is het verschil niet eerlijk te geven.'
         : 'Nog niet alle stroom met accu heeft een prijs; het verschil volgt.');
     }
     uitleg.push('Tussenstand incl. energiebelasting en btw, zonder vaste kosten.' + (d.jaar < '2027' ? ' Teruglevering telt als gesaldeerd.' : '') +
-      (za.meting !== 'omvormer' ? ' Zonder accu is geschat uit netmeter − accu − verlies.' : '') + (za.deel ? ' Een deel van de metingen van vandaag ontbreekt.' : ''));
+      (za.meting !== 'omvormer' ? ' Zonder accu is geschat uit netmeter − accu − verlies' + (mv ? ' volgens je verliesmodel (' + beOvGetal(mv.idle, 0) + ' W stilstand, ' + beOvRteTekst(mv.rte) + '% rendement)' : '') + '.'
+        : mv ? ' Zonder accu is je verbruik min de opwek van je panelen, zoals de omvormer ze meet; stilstand en rendement van de accu spelen daarin geen rol.' : '') + (za.deel ? ' Een deel van de metingen van vandaag ontbreekt.' : ''));
     var gepland = '';
     if (g) {
       var stand = dag.aan ? 'all-in' : 'kale prijs';
@@ -15100,15 +15662,17 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   // begin en eind = de selectie, open = aantal dagen dat nog op te halen is, bezig = er wordt opgehaald, status =
   // statustekst, delen = welke uitklapdelen open staan.
   function beOvPaneelHtml(vg, settings, ctx) {
-    var c = settings.compare, model = beOvVerliesModel(c), delen = ctx.delen || {}, modelNaam = 'verliesmodel (' + beOvGetal(model.idle, 0) + ' W, ' + beOvGetal(model.rte * 100, 0) + '%)';
+    var c = settings.compare, model = beOvVerliesModel(c), delen = ctx.delen || {}, modelNaam = 'verliesmodel (' + beOvGetal(model.idle, 0) + ' W, ' + beOvRteTekst(model.rte) + '%)';
     function deel(id, titel, inhoud) { return '<details id="' + id + '" style="margin-top:12px"' + (delen[id] ? ' open' : '') + '><summary>' + titel + '</summary>' + inhoud + '</details>'; }
     function p(tekst, stijl) { return '<p class="help"' + (stijl ? ' style="' + stijl + '"' : '') + '>' + tekst + '</p>'; }
     function cel(v, klasse) { return '<td' + (klasse ? ' class="' + klasse + '"' : '') + '>' + v + '</td>'; }
     function rij(label, f, klasse) { return '<tr' + (klasse ? ' class="' + klasse + '"' : '') + '><th scope="row">' + label + '</th>' + ['met', 'vast', 'dyn'].map(function (k) { return vg[k] ? f(vg[k], k) : cel('—'); }).join('') + '</tr>'; }
     function kop(a, b) { return '<th scope="col">' + a + '<small style="display:block;font-weight:400;text-transform:none;letter-spacing:0">' + b + '</small></th>'; }
     function dagen(aantal) { return aantal === 1 ? '1 dag' : aantal + ' dagen'; }
-    function tegel(titel, k, onder, klasse) {
-      return '<div><small>' + titel + '</small><strong>' + (k ? beOvKostenTekst(k.totaal) : 'Nog onbekend') + '</strong><small' + (klasse ? ' class="' + klasse + '"' : '') + '>' + onder + '</small></div>';
+    // toelichting (7.9): een derde regel met waar het bedrag op rust.
+    function tegel(titel, k, onder, klasse, toelichting) {
+      return '<div><small>' + titel + '</small><strong>' + (k ? beOvKostenTekst(k.totaal) : 'Nog onbekend') + '</strong><small' + (klasse ? ' class="' + klasse + '"' : '') + '>' + onder + '</small>' +
+        (toelichting ? '<small class="za-tegel-uitleg" style="display:block;margin-top:4px;opacity:.75">' + toelichting + '</small>' : '') + '</div>';
     }
     var laatste = vg.dagen.length ? vg.dagen[vg.dagen.length - 1].key : null, jaren = [], kant = [];
     for (var y = +ctx.begin.slice(0, 4); y <= +ctx.eind.slice(0, 4) && jaren.length < 5; y++) jaren.push(String(y));
@@ -15123,13 +15687,26 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     if (!vg.days) html += p(ctx.open ? 'De vergelijking rekent per kwartier. Daarvoor is kwartierdata van Balans nodig: ongeveer een seconde per dag, eenmalig. De nieuwste dagen komen vanzelf binnen; de rest haal je hieronder op.'
       : 'Voor deze periode heeft Balans nog geen volledige kwartierdata.');
     else {
-      html += '<div class="summary za-tegels">' + tegel('Met accu (Balans)', vg.met, dagen(vg.days) + (vg.met ? ' · ' + beOvGetal(vg.met.imp, 0) + ' kWh van het net' : ''), '') +
-        tegel('Zonder accu · vast contract', vg.vast, vg.vast ? 'accu ' + beOvVerschilTekst(vg.vast.bespaard) : 'tarief of belasting onbekend', vg.vast ? beOvVerschilKlasse(vg.vast.bespaard) : '') +
-        (vg.dyn ? tegel('Zonder accu · dynamisch contract', vg.dyn, 'accu ' + beOvVerschilTekst(vg.dyn.bespaard), beOvVerschilKlasse(vg.dyn.bespaard))
+      // 7.9: onder elke tegel waar het bedrag op rust, en onder de tegels hoe "zonder accu" is bepaald.
+      var eersteDag = vg.dagen.length ? vg.dagen[0].key : ctx.begin, dynKort = 'day-ahead-prijs per ' + (c.dynUur || vg.meting === 'net' ? 'uur' : 'kwartier') + ' + € ' + beOvGetal(c.dynFee, 4) + ' opslag';
+      var anderSt = vg.altVast ? beOvVastAnder(settings) : null;
+      var tegelVast = tegel('Zonder accu · ' + (anderSt ? beOvVastLooptijd(c) : 'vast contract'), vg.vast, vg.vast ? 'accu ' + beOvVerschilTekst(vg.vast.bespaard) : 'tarief of belasting onbekend', vg.vast ? beOvVerschilKlasse(vg.vast.bespaard) : '', beOvVastKort(settings, eersteDag, laatste || ctx.eind));
+      var tegelAnder = anderSt ? tegel('Zonder accu · ' + beOvVastLooptijd(anderSt.compare), {totaal: vg.altVast.totaal}, 'accu ' + beOvVerschilTekst(vg.altVast.bespaard), beOvVerschilKlasse(vg.altVast.bespaard), beOvVastKort(anderSt, eersteDag, laatste || ctx.eind)) : '';
+      html += '<div class="summary za-tegels' + (anderSt ? ' za-vier' : '') + '">' + tegel('Met accu (Balans)', vg.met, dagen(vg.days) + (vg.met ? ' · ' + beOvGetal(vg.met.imp, 0) + ' kWh van het net' : ''), '', 'wat je betaalde; de verliezen van omvormer en accu zitten erin') +
+        (anderSt && c.vastBron === 'acm2' ? tegelAnder + tegelVast : tegelVast + tegelAnder) +
+        (vg.dyn ? tegel('Zonder accu · dynamisch contract', vg.dyn, 'accu ' + beOvVerschilTekst(vg.dyn.bespaard), beOvVerschilKlasse(vg.dyn.bespaard), dynKort)
           : '<div><small>Zonder accu · dynamisch contract</small><strong>Volgt</strong><small>' + (vg.prijsOntbreekt ? 'day-ahead-prijzen voor nog ' + dagen(vg.prijsOntbreekt) : 'nog niet te berekenen') + '</small></div>') + '</div>';
+      html += p(vg.meting === 'omvormer'
+        ? 'Zonder accu: je verbruik min de opwek van je panelen, zoals de omvormer ze meet. Stilstandsverbruik en rendement van de accu spelen daarin geen rol.'
+        : 'Zonder accu: wat er van het net kwam, min wat de accu deed, min het verlies volgens je verliesmodel (' + beOvGetal(vg.model.idleW, 0) + ' W stilstand, ' + beOvGetal(vg.model.rte, vg.model.rte % 1 ? 1 : 0) +
+          '% rendement heen en terug). Dat verlies had je zonder accu niet gehad.', 'margin:0 0 6px');
+      if (anderSt) html += p('De grafiek en de tabellen hieronder rekenen met ' + beOvVastLooptijd(c) + '; de andere looptijd kies je bij Tarieven en verliezen ("Welk tarief").', 'margin:0 0 6px');
       if (vg.days < 330 && vg.vast) html += p('Let op: een vast contract heeft het hele jaar dezelfde prijs, de beurs niet. In de winter is de beurs duur en een vast contract relatief goedkoop, in de zomer omgekeerd. Over minder dan een jaar zegt de vergelijking met een vast contract daarom weinig.', 'margin:0 0 6px');
       html += beOvGrafiekHtml(vg.dagen);
-      if (vg.breakEven !== null && vg.breakEven > 0.05 && vg.breakEven < 1) html += p('Omslagpunt: bij een vast tarief van € ' + beOvGetal(vg.breakEven, 3) + ' per kWh kost een vast contract zonder accu evenveel als met accu. Het tarief waarmee nu is gerekend: € ' +
+      var acmBron = beOvVastAcmBron(c), acmLaagst = acmBron ? Math.min.apply(null, beOvVastAcmRegels(settings, ctx.begin, ctx.eind).map(function (x) { return x.tarief; })) : null;
+      if (acmBron && vg.breakEvenPlus !== null && Math.abs(vg.breakEvenPlus) < 0.5 && acmLaagst + vg.breakEvenPlus > 0.05) html += p('Omslagpunt: bij een vast tarief dat € ' + beOvGetal(Math.abs(vg.breakEvenPlus), 3) +
+        ' per kWh ' + (vg.breakEvenPlus >= 0 ? 'boven' : 'onder') + ' de ACM-mediaan ligt, kost een vast contract zonder accu evenveel als met accu.', 'margin-top:10px');
+      else if (!acmBron && vg.breakEven !== null && vg.breakEven > 0.05 && vg.breakEven < 1) html += p('Omslagpunt: bij een vast tarief van € ' + beOvGetal(vg.breakEven, 3) + ' per kWh kost een vast contract zonder accu evenveel als met accu. Het tarief waarmee nu is gerekend: € ' +
         beOvGetal(c.tarief, 4) + (c.tariefJaar === 'kaal' ? ' kaal' : '') + '.', 'margin-top:10px');
       // De andere verliesaanname, en hoe het gemeten verlies zich tot het model verhoudt.
       var verliesRegel = vg.verliesPerDag !== null && vg.verliesModelPerDag !== null ? ' De omvormer meet ' + beOvGetal(vg.verliesPerDag, 1) + ' kWh verlies per dag; jouw ' + modelNaam + ' geeft ' + beOvGetal(vg.verliesModelPerDag, 1) + ' kWh per dag.' : '';
@@ -15140,7 +15717,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       html += deel('za-opbouw', 'Opbouw van de bedragen', '<div class="table-wrap"><table class="za-table"><thead><tr><th scope="col"><span class="za-sr">Post</span></th>' + kop('Met accu', 'Balans, zoals nu') + kop('Zonder accu', 'vast contract') +
         kop('Zonder accu', 'dynamisch, per ' + (c.dynUur || vg.meting === 'net' ? 'uur' : 'kwartier')) + '</tr></thead><tbody>' +
         rij('Van het net', function (k) { return cel(beOvGetal(k.imp, 1) + ' kWh'); }) + rij('Teruggeleverd', function (k) { return cel(beOvGetal(k.exp, 1) + ' kWh'); }) + verlies +
-        rij('Levering', function (k) { return cel(beOvKostenTekst(k.levering)); }) + rij('Energiebelasting, na saldering', function (k) { return cel(beOvKostenTekst(k.eb)); }) +
+        rij('Levering', function (k) { return cel(beOvKostenTekst(k.levering)); }) + rij(ctx.eind < '2027-01-01' ? 'Energiebelasting, na saldering' : ctx.begin >= '2027-01-01' ? 'Energiebelasting, na correctie thuisbatterij' : 'Energiebelasting, na saldering en correctie thuisbatterij', function (k) { return cel(beOvKostenTekst(k.eb)); }) +
         rij('Teruglevering', function (k) { return cel(beOvKostenTekst(-k.terug)); }) +
         (vg.vast && vg.vast.terugKosten > 0.005 ? rij('Terugleverkosten', function (k) { return cel(k.terugKosten > 0.005 ? beOvKostenTekst(k.terugKosten) : '—'); }) : '') +
         rij('Vaste leveringskosten', function (k) { return cel(beOvKostenTekst(k.vast)); }) +
@@ -15173,6 +15750,8 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
           regels.push(['Vaste leveringskosten', '+ ' + beOvGeld(vast)], ['Deze dag in “Per dag”', beOvKostenTekst(dagRij.dyn), true]);
           return regels;
         }})));
+      // 7.9: het beste plan achteraf heeft een eigen pagina onder Financieel in het menu (#beste-plan).
+      if (ctx.optimaal) html += p('Achteraf het beste plan voor één dag, met grafieken van de lading en de prijzen: <a href="#beste-plan">Beste plan achteraf</a> <span class="za-beta">bèta</span>.');
     }
     // Kanttekeningen: wat de uitkomst nuanceert maar niet ongeldig maakt.
     if (vg.afwijkend && !vg.metingVerdacht) kant.push(dagen(vg.afwijkend) + ' met een onaannemelijke meting (het verschil tussen netmeter, accu en verbruik is groter dan een omvormer kan verliezen) ' + (vg.afwijkend === 1 ? 'telt' : 'tellen') + ' niet mee.');
@@ -15198,13 +15777,1017 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
       : 'Per uur: wat er van het net kwam, min wat de accu opnam, plus wat de accu leverde, min het verlies volgens jouw ' + modelNaam + '. Dat werkt ongeacht waar je panelen hangen. Per uur en niet per kwartier, omdat de tellers van de accu ongeveer vijf minuten achterlopen op de netmeter.';
     html += deel('za-uitleg', 'Hoe is dit berekend?', p(wijze) +
       p('Afname en teruglevering zijn per kwartier gescheiden geteld. Een echte meter doet dat per moment; binnen een kwartier kan er dus iets meer heen en weer zijn gegaan dan hier staat. Tot 2027 maakt dat weinig uit, daarna is elke kWh die zo wordt gemist ongeveer het verschil tussen afnemen en terugleveren waard.') +
-      p('Vast contract (stand december 2026, aan te passen bij Tarieven en verliezen): ' + tarieven + '. Tot 2027 saldeert het huis zonder accu zijn teruglevering volledig met de afname van het contractjaar; de terugleverkosten gelden over alle teruglevering, ook het gesaldeerde deel.') +
+      (beOvVastAcmBron(c)
+        ? p((c.vastBron === 'acm2' ? 'Vast contract: 2 jaar vast, afgesloten op de eerste van de maand waarin je contract begon, tegen de mediaan van het aanbod aan nieuwe vaste contracten van 2 jaar of langer op die dag (ACM, Monitor Consumentenmarkt Energie; de ACM splitst die looptijden niet verder uit). Na twee jaar verleng je tegen het aanbod van dat moment. '
+          : 'Vast contract: 1 jaar vast, afgesloten op de eerste van de maand waarin je contractjaar begint, tegen de mediaan van het aanbod aan nieuwe jaarcontracten op die dag (ACM, Monitor Consumentenmarkt Energie). Na een jaar verleng je tegen het aanbod van dat moment. ') +
+          beOvVastAcmRegels(settings, ctx.begin, ctx.eind).map(beOvVastAcmTekst).join('; ') + '. De levering staat de hele looptijd vast; de energiebelasting is die van het kalenderjaar. Jouw eigen aanbod kan hoger of lager zijn geweest; een eigen tarief kies je bij Tarieven en verliezen. ' +
+          'De terugleververgoeding en de terugleverkosten zijn die van Tarieven en verliezen (standaard die van één aanbod van december 2026), niet van de ACM.')
+        : p('Vast contract (stand december 2026, aan te passen bij Tarieven en verliezen): ' + tarieven + '.')) +
+      p('Tot 2027 saldeert het huis zonder accu zijn teruglevering volledig met de afname van het contractjaar; de terugleverkosten gelden over alle teruglevering, ook het gesaldeerde deel.') +
       p('Dynamisch contract: de day-ahead-prijs van elk ' + (c.dynUur || vg.meting === 'net' ? 'uur (het gemiddelde van de vier kwartierprijzen)' : 'kwartier') + ' (Nederland, via EnergyZero) plus btw, € ' + beOvGetal(c.dynFee, 4) + ' opslag per kWh en energiebelasting. Bij teruglevering ' +
         (c.dynFeeTerug === 'af' ? 'gaat de opslag van de prijs af' : c.dynFeeTerug === 'geen' ? 'telt de opslag niet mee' : 'krijg je de opslag erbij') + '; vanaf 2027 zonder btw en zonder energiebelasting terug.') +
       p('Stilstandsverbruik zelf meten: zet bij een stilstaande accu alle groepen achter de omvormer uit. Wat Actueel dan bij Netaansluiting toont, is het stilstandsverbruik van de omvormer; toont Verbruik dan nog iets, dan telt de omvormer dat deel bij het huis en past je verliesmodel beter dan de meting.') +
-      p('Een raming, geen offerte: de tarieven zijn die van één aanbod op één moment, ook voor dagen waarop een echt contract een andere prijs had gehad.'));
+      p(beOvVastAcmBron(c) ? 'Een raming, geen offerte: het vaste tarief is een mediaan van het aanbod, het dynamische contract dat van één aanbieder.'
+        : 'Een raming, geen offerte: de tarieven zijn die van één aanbod op één moment, ook voor dagen waarop een echt contract een andere prijs had gehad.'));
     return html + '<div class="actions" style="margin-top:12px">' + (ctx.bezig || !ctx.open ? '' : '<button type="button" id="za-haal">Kwartierdata ophalen · ' + dagen(ctx.open) + '</button>') +
       (vg.days ? '<button type="button" id="za-csv">CSV per dag</button>' : '') + '<span id="za-status" role="status">' + String(ctx.status || '').replace(/[&<>"]/g, function (t) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[t]; }) + '</span></div></section>';
+  }
+  // 7.9: achteraf het beste plan voor één dag (gevraagd door de beheerder, 11-12-2026). Met dezelfde lading om
+  // middernacht, hetzelfde verbruik en dezelfde opwek: wanneer had de accu het best kunnen laden en ontladen, op welke
+  // markt, en hoeveel van dat maximum haalde de werkelijke sturing? Dynamisch programmeren over de inhoud van de accu,
+  // per kwartier.
+  // De accu-inhoud C telt zoals voorraad in beOvVandaag: geladen − ontladen / ρ aan de accuklemmen (ρ = BE_ZA_RHO).
+  // Laden met A kWh wisselstroom geeft C + e·A, ontladen van B kWh wisselstroom kost B / (e·ρ); heen en terug dus
+  // ρ·e² = rte (e = √(rte / ρ), beOvVerliesModel). Het stilstandsverbruik telt in elk kwartier mee, ook in het plan.
+  //
+  // Markten (gezien 11-12-2026 op één installatie, results-v2 interval=day, day_detail.intervals[].market_breakdown):
+  // Balans koopt op day-ahead, onbalans en aFRR en verkoopt op onbalans en aFRR; per kwartier staan volume en prijs per
+  // markt erin. De day-ahead-prijs was op 7 en 8-12-2026 tot op vijf decimalen de EPEX-kwartierprijs, de onbalansprijs
+  // die van de eigen onbalanscache (be_onbalans_tenergy_v1). import_cost_eur = Σ volume × prijs + leverkosten
+  // (€ 0,019965 per kWh); export_revenue_eur = Σ volume × prijs − leverkosten.
+  // Het plan kiest per kwartier: afnemen tegen de laagste van day-ahead en onbalans, terugleveren op onbalans. aFRR zit
+  // niet in het plan: TenneT roept het af, het is niet vrij te kiezen. De werkelijke dag telt tegen wat Balans per
+  // markt afrekende, aFRR inbegrepen; de werkelijke sturing kan het plan daardoor overtreffen.
+  var BE_OPT_PRIJSGRENS = 15;
+  // Wat Balans per kwartier op welke markt afrekende, uit één brondag: volumes in hele Wh en kale prijzen (zonder btw
+  // en leverkosten) in 0,001 cent per kWh, of null zonder prijs. da/oi/ai = inkoop op day-ahead, onbalans en aFRR;
+  // oe/ae = verkoop op onbalans en aFRR. volledig = false als een kwartier met uitwisseling geen opgave per markt heeft
+  // of een onbekende markt noemt.
+  function beOptMarkt(j, dag) {
+    var lijst = j && j.day_detail && j.day_detail.intervals;
+    if (!j || j.period !== dag || !Array.isArray(lijst) || lijst.length < 92 || lijst.length > 100) return null;
+    var veld = {purchases: {day_ahead: 'da', imbalance: 'oi', afrr: 'ai'}, sales: {imbalance: 'oe', afrr: 'ae'}}, namen = ['da', 'oi', 'ai', 'oe', 'ae'];
+    var uit = {t: Date.parse(lijst[0] && lijst[0].timestamp), volledig: true};
+    if (!beOvFinite(uit.t)) return null;
+    namen.forEach(function (v) { uit[v] = []; uit[v + 'p'] = []; });
+    lijst.forEach(function (r) {
+      var b = r && r.market_breakdown, btw = b && b.include_vat ? BTW : 1, kwh = {}, eur = {}, los = {};
+      if (!b || b.available === false) { if (r && (r.grid_import_kwh > 0.002 || r.grid_export_kwh > 0.002)) uit.volledig = false; b = {}; }
+      ['purchases', 'sales'].forEach(function (kant) {
+        (Array.isArray(b[kant]) ? b[kant] : []).forEach(function (x) {
+          var v = x && veld[kant][x.market], prijs = x ? x.price_eur_per_kwh / btw : NaN;
+          if (!v || !beOvFinite(x.volume_kwh) || x.volume_kwh < 0 || !beOvFinite(prijs) || Math.abs(prijs) > BE_OPT_PRIJSGRENS) { if (x && x.volume_kwh > 0.002) uit.volledig = false; return; }
+          kwh[v] = (kwh[v] || 0) + x.volume_kwh; eur[v] = (eur[v] || 0) + x.volume_kwh * prijs; los[v] = prijs;
+        });
+      });
+      namen.forEach(function (v) {
+        uit[v].push(Math.round((kwh[v] || 0) * 1000));
+        uit[v + 'p'].push(kwh[v] > 0 ? Math.round(eur[v] / kwh[v] * 1e5) : v in los ? Math.round(los[v] * 1e5) : null);
+      });
+    });
+    return uit;
+  }
+  function beOptMarktGeldig(m, t, T) {
+    return !!m && m.t === t && ['da', 'oi', 'ai', 'oe', 'ae'].every(function (v) { return Array.isArray(m[v]) && m[v].length === T && Array.isArray(m[v + 'p']) && m[v + 'p'].length === T; });
+  }
+  // De kale prijzen per kwartier voor het plan: {da, oi, oe} in €/kWh. da = day-ahead (beOvKwartierPrijzen), oi en oe =
+  // onbalans afnemen en terugleveren: eerst de prijs die Balans zelf in dat kwartier rekende (markt), anders de eigen
+  // onbalanscache (cache[kwartierstart] = {ki, ke, klaar}; alleen afgesloten prijzen), anders null. null als de day-ahead-prijzen ontbreken.
+  function beOptPrijzen(d, markt, prijs, cache) {
+    var da = beOvKwartierPrijzen(d, prijs, false), T = d.s.length, oi = [], oe = [];
+    if (!da) return null;
+    function goed(v) { return beOvFinite(v) && Math.abs(v) <= BE_OPT_PRIJSGRENS; }
+    for (var n = 0; n < T; n++) {
+      var c = cache && cache[d.t + n * 900000];
+      // Alleen een afgesloten prijs (klaar): een voorlopige schatting van halverwege het kwartier telt niet.
+      oi.push(markt && markt.oip[n] !== null ? markt.oip[n] / 1e5 : c && c.klaar && goed(c.ki) ? c.ki : null);
+      oe.push(markt && markt.oep[n] !== null ? markt.oep[n] / 1e5 : c && c.klaar && goed(c.ke) ? c.ke : null);
+    }
+    return {da: da, oi: oi, oe: oe};
+  }
+  // Invoer per kwartier (kWh): huis = afname − teruglevering van het huis zonder accu (beOvKwartierNet), pv = opwek als
+  // wisselstroom (grens voor terugregelen bij een negatieve terugleverprijs; null = niet terugregelen), en uit de
+  // kwartierdata (dag: gi, ge, bc, bd in Wh) de werkelijke afname, teruglevering, lading en ontlading.
+  // prijzen = {da, oi, oe} (beOptPrijzen), of één reeks kale prijzen: dan is er één markt en geldt die prijs overal.
+  //
+  // Wat het plan mag (besluit van de beheerder, 13-12-2026):
+  // - leven uit het net: alleen tegen de onbalansprijs. Het huis op day-ahead inkopen is nu niet realistisch;
+  // - laden uit het net: op onbalans of op day-ahead, de goedkoopste. Op onbalans komt het huisverbruik bovenop het
+  //   laadvermogen (het net levert dan meer dan het accuvermogen); op day-ahead niet: afname van huis en accu samen
+  //   blijft binnen het vermogen, en alleen wat de accu in gaat telt tegen de day-ahead-prijs;
+  // - ontladen naar het net: op onbalans of op day-ahead, de hoogste. Het huisverbruik gaat eraf: alleen wat het net op
+  //   gaat wordt verkocht. Verkopen op day-ahead doet Balans niet (gezien 11-12-2026: geen day-ahead in de verkopen);
+  //   het zit er bewust in om te laten zien wat het zou opleveren. zonderDa = dezelfde berekening zonder die verkoop;
+  // - leven uit de accu; zonnestroom die overblijft gaat het net op tegen de onbalansprijs.
+  // Zonder onbalansprijs telt de day-ahead-prijs als schatting (prijsMis telt die kwartieren; de weergave toont dan
+  // geen plan).
+  // o = {kwh: capaciteit, kw: vermogen (wisselstroom; leeg = het hoogste van die dag), kwhBron en kwBron (waar ze vandaan
+  // komen: 'instelling', 'coulomb', 'balans'; alleen voor de tekst), min: laagste lading (fractie), jaar, model
+  // (beOvVerliesModel), soc0: lading om middernacht (fractie) of null, markt: beOptMarkt of niets}.
+  // Zonder gemeten lading om middernacht volgt die uit het verloop van de werkelijke dag: de werkelijke inhoud moet de
+  // hele dag tussen leeg en vol blijven; binnen die grenzen het midden. Aan het eind van de dag zit er in het plan
+  // evenveel in de accu als werkelijk.
+  // Prijzen: Balans' opslag en de regels van het jaar (beAllin). Vanaf 2027 telt de correctie thuisbatterij exact mee in
+  // de kosten (deze dag als periode); in het zoeken naar het plan is die niet lineair, daarom zes zoekrondes (zonder, en
+  // met vijf wegingen van een vergoeding op ontladen naar het net en op laden uit het net) en het plan met de laagste
+  // echte kosten wint.
+  // De werkelijke dag: met o.markt tegen wat Balans per markt afrekende (volume × prijs, met dezelfde opslag en
+  // belasting als het plan), anders tegen de prijzen van het plan.
+  // Uitkomst, naast het plan per kwartier:
+  // - stil = de kosten met een accu die niets doet (huis en stilstand tegen de onbalansprijs);
+  // - max = stil − het beste plan dat eindigt waar de dag begon: wat de accu op deze dag hooguit kon opleveren;
+  // - gemist = werkelijk − plan (zelfde eindlading), gesplitst in gemistMarkt (dezelfde stroom op de beste toegestane
+  //   markt per kwartier) en gemistMoment (de rest: een ander moment van laden en ontladen);
+  // - opbrengst = max − gemist, score = opbrengst / max (null als er minder dan € 0,25 te halen viel);
+  // - zonderDa = {max, plan, gemist, opbrengst, score} zonder verkoop op day-ahead: wat er met de markten van Balans nu
+  //   te halen viel;
+  // - som = {plan, echt}: per kant geladen uit het net (laadKwh, laadEur, waarvan laadDaKwh op day-ahead), ontladen naar
+  //   het net (ontKwh, ontEur, ontDaKwh) en huis uit de accu (huisKwh);
+  // - markt = per marktdeel van Balans (da, oi, ai, oe, ae) kWh en bedrag, en per andere markt (alt.da, alt.onb) wat
+  //   dezelfde stroom daar had gekost of opgebracht: eur tegenover eigen, en beterEur over de kwartieren waar die
+  //   markt beter was.
+  function beOptimaal(dag, huis, pv, prijzen, o) {
+    var T = huis.length, model = o.model, rho = BE_ZA_RHO, e = model.e, j = beJaarRegels(o.jaar), idle = model.idle / 4000;
+    // 7.9: met o.jaarOp (beJaarOp) krijgt elk kwartier de regels van zijn eigen jaar: een venster over de jaarwisseling
+    // rekent de uren van 2026 met saldering en die van 2027 zonder. jq = de regels per kwartier; de correctie
+    // thuisbatterij telt per jaar waarin ze geldt, over de kwartieren van dat jaar (kosten); jaren = de jaren.
+    var jq = [], perJaar = {}, jaren = [], corr = false;
+    function metCorr(r) { return !r.oud && r.correctie; }
+    for (var qn = 0; qn < T; qn++) {
+      var jr = o.jaarOp && dag ? o.jaarOp(dag.t + qn * 900000) : o.jaar;
+      if (!perJaar[jr]) { perJaar[jr] = jr === o.jaar ? j : beJaarRegels(jr); jaren.push(jr); }
+      jq.push(perJaar[jr]);
+      if (metCorr(perJaar[jr])) corr = true;
+    }
+    if (jq.length) j = jq[0];
+    var markten = !Array.isArray(prijzen), P = markten ? prijzen || {} : {da: prijzen, oi: prijzen, oe: prijzen};
+    if (!(T > 0) || !Array.isArray(P.da) || P.da.length !== T || !dag || dag.gi.length !== T) return {ok: false, reden: 'data'};
+    if (!(o.kwh > 0)) return {ok: false, reden: 'capaciteit'};
+    var M = beOptMarktGeldig(o.markt, dag.t, T) ? o.markt : null;
+    var gi = [], ge = [], bc = [], bd = [], rel = [0], som = 0, maxKw = 0, n;
+    for (n = 0; n < T; n++) {
+      gi.push(dag.gi[n] / 1000); ge.push(dag.ge[n] / 1000); bc.push(dag.bc[n] / 1000); bd.push(dag.bd[n] / 1000);
+      som += bc[n] - bd[n] / rho; rel.push(som);
+      maxKw = Math.max(maxKw, bc[n] * 4 / e, bd[n] * 4 * e);
+    }
+    var kw = o.kw > 0 ? o.kw : Math.max(0.5, maxKw), U = o.kwh * (1 - o.min), perKwartier = kw / 4;
+    var laag = Math.min.apply(null, rel), hoog = Math.max.apply(null, rel), lo = Math.max(0, -laag), hi = Math.min(U, U - hoog), krap = lo > hi + 1e-9;
+    var over = lo - hi;
+    if (krap) { hi = lo = Math.min(Math.max(0, -laag), U); }
+    var start = o.soc0 !== null && beOvFinite(o.soc0) ? Math.min(hi, Math.max(lo, (o.soc0 - o.min) * o.kwh)) : (lo + hi) / 2;
+    var N = Math.max(20, Math.min(400, Math.round(U / 0.05))), d = U / N, i0 = Math.round(start / d);
+    var iE = Math.max(0, Math.min(N, Math.round((start + rel[T]) / d)));
+    var ku = Math.floor(e * kw / 4 / d + 1e-9), kd = Math.floor(kw / 4 / (e * rho) / d + 1e-9);
+    // All-in per kwartier: day-ahead afnemen (pda) en terugleveren (pdx), onbalans afnemen (poi) en terugleveren (poe);
+    // pin en pout zijn de onbalansprijzen waarmee wordt gerekend (zonder onbalansprijs de day-ahead-prijs als schatting).
+    var pda = [], pdx = [], poi = [], poe = [], pin = [], pout = [], mis = 0;
+    for (n = 0; n < T; n++) {
+      pda.push(beAllin(P.da[n], false, jq[n])); pdx.push(beAllin(P.da[n], true, jq[n]));
+      poi.push(beOvFinite(P.oi[n]) ? beAllin(P.oi[n], false, jq[n]) : null);
+      poe.push(beOvFinite(P.oe[n]) ? beAllin(P.oe[n], true, jq[n]) : null);
+      pin.push(poi[n] !== null ? poi[n] : pda[n]); pout.push(poe[n] !== null ? poe[n] : pdx[n]);
+      if (markten && (poi[n] === null || poe[n] === null)) mis++;
+    }
+    // Wat één kwartier kost op de beste toegestane markt, gegeven wat de accu aan wisselstroom laadt (A) en ontlaadt (B)
+    // en wat het net levert (imp) en krijgt (exp). daUit = verkopen op day-ahead mag; regel = zon terugregelen mag.
+    function reken(t, A, B, imp, exp, daUit, regel) {
+      var uit = {kost: 0, af: 0, mL: null, mO: null, laadNet: 0, ontNet: 0, pL: null, pO: null};
+      if (imp > 0) {
+        // Wat de accu in gaat en wat het huis gebruikt. Het huis telt altijd tegen de onbalansprijs.
+        var laadNet = A > 0 ? Math.min(imp, A) : 0;
+        uit.kost += (imp - laadNet) * pin[t];
+        if (laadNet > 0) {
+          // Day-ahead alleen als huis en accu samen binnen het vermogen blijven.
+          var da = markten && imp <= perKwartier + 1e-9 && pda[t] < pin[t];
+          uit.mL = markten ? (da ? 'da' : 'onb') : null; uit.pL = da ? pda[t] : pin[t]; uit.laadNet = laadNet; uit.kost += laadNet * uit.pL;
+        }
+      }
+      if (exp > 0) {
+        // Wat uit de accu komt en wat zonnestroom is. Zonnestroom gaat tegen de onbalansprijs; is die negatief, dan
+        // wordt hij teruggeregeld.
+        var ontNet = B > 0 ? Math.min(exp, B) : 0, zon = exp - ontNet;
+        if (regel && pout[t] < 0 && pv) { uit.af = Math.min(zon, pv[t]); zon -= uit.af; }
+        uit.kost -= zon * pout[t];
+        if (ontNet > 0) {
+          var dx = markten && daUit && pdx[t] > pout[t];
+          uit.mO = markten ? (dx ? 'da' : 'onb') : null; uit.pO = dx ? pdx[t] : pout[t]; uit.ontNet = ontNet; uit.kost -= ontNet * uit.pO;
+        }
+      }
+      return uit;
+    }
+    // Eén kwartier van het plan: wat een verandering van de inhoud met k stappen betekent aan het net.
+    // 7.9: spil = de accu doet net iets meer dan het huis vraagt of over heeft, alleen doordat de inhoud in stappen van
+    // d telt: ontladen voor het huis met minder dan één stap over naar het net, of zon laden met minder dan één stap uit
+    // het net erbij. In de grafiek gaf dat veel kleine piekjes "ontladen naar het net" van een tiende kWh (gemeld door
+    // de beheerder, 21-12-2026: op 16-12-2026 bijvoorbeeld 0,2 kWh ontladen waarvan 0,1 naar het net op day-ahead).
+    // Een echte omvormer volgt het huis precies; het plan rondt daarom naar beneden af en haalt het restje uit het net
+    // (of levert het restje zon terug). Die stappen doen niet mee in het zoeken (zoek).
+    var stapOnt = d * rho * e, stapLaad = d / e;
+    function stroom(t, k, daUit, zonderRegelen) {
+      var dC = k * d, A = dC > 0 ? dC / e : 0, y = dC < 0 ? -dC * rho : 0, x = dC > 0 ? dC : 0, B = y * e;
+      var basis = huis[t] + idle, g = basis + A - B, imp = g > 0 ? g : 0, exp = g < 0 ? -g : 0, r = reken(t, A, B, imp, exp, daUit, !zonderRegelen);
+      var spil = (k < 0 && basis > 0 && g < 0 && -g < stapOnt - 1e-9) || (k > 0 && basis < 0 && g > 0 && g < stapLaad - 1e-9);
+      return {spil: spil, A: A, B: B, x: x, y: y, imp: imp, exp: exp - r.af, af: r.af, kost: r.kost, mL: r.mL, mO: r.mO, via: r.mL || r.mO, laadNet: r.laadNet, ontNet: r.ontNet, pL: r.pL, pO: r.pO};
+    }
+    // De kosten van een dag: stroom plus, vanaf 2027, de correctie thuisbatterij (deze dag als periode).
+    function kosten(lijst) {
+      var k = 0, laad = 0, ont = 0;
+      // lijst loopt per kwartier; voor de correctie tellen alleen de kwartieren van het jaar waarin die geldt.
+      var perC = {}, ck = 0, corrEur = 0;
+      lijst.forEach(function (s, q) {
+        var l = Math.min(s.imp, s.x), u = Math.min(s.exp, s.y), r = jq[q];
+        k += s.kost; laad += l; ont += u;
+        if (corr && metCorr(r)) { var c = perC[r.jaar] || (perC[r.jaar] = {r: r, laad: 0, ont: 0}); c.laad += l; c.ont += u; }
+      });
+      Object.keys(perC).forEach(function (y) { var c = perC[y], v = beCorrectieVolume(c.laad, c.ont, c.r.factor); ck += v; corrEur += v * c.r.ebBtw; });
+      return {kosten: k - corrEur, corrKwh: ck, corrEur: corrEur, laad: laad, ont: ont};
+    }
+    // plan = het beste pad naar de werkelijke eindlading; rond = het beste pad dat eindigt waar de dag begon.
+    function zoek(modus, daUit) {
+      var Mst = N + 1, kost = new Float64Array(Mst).fill(Infinity), terug = new Int16Array(T * Mst), c = new Float64Array(ku + kd + 1);
+      kost[i0] = 0;
+      for (var t = 0; t < T; t++) {
+        for (var k = -kd; k <= ku; k++) {
+          var s = stroom(t, k, daUit), v = s.spil ? Infinity : s.kost;
+          if (modus && metCorr(jq[t])) v -= jq[t].ebBtw * (modus[0] * jq[t].factor * Math.min(s.exp, s.y) + modus[1] * Math.min(s.imp, s.x));
+          c[k + kd] = v;
+        }
+        var nieuw = new Float64Array(Mst).fill(Infinity), basis = t * Mst;
+        for (var i = 0; i < Mst; i++) {
+          var ki = kost[i];
+          if (ki === Infinity) continue;
+          var van = Math.max(0, i - kd), tot = Math.min(N, i + ku);
+          for (var q = van; q <= tot; q++) { var w = ki + c[q - i + kd]; if (w < nieuw[q]) { nieuw[q] = w; terug[basis + q] = i; } }
+        }
+        kost = nieuw;
+      }
+      function pad(eind) {
+        var p = new Array(T + 1), lijst = [];
+        p[T] = eind;
+        for (var u = T - 1; u >= 0; u--) p[u] = terug[u * Mst + p[u + 1]];
+        for (var x = 0; x < T; x++) lijst.push(stroom(x, p[x + 1] - p[x], daUit));
+        return {lijst: lijst, pad: p, eind: eind, kosten: kosten(lijst)};
+      }
+      // Het einde zoals werkelijk; is dat met dit vermogen niet te halen, dan het dichtstbijzijnde haalbare.
+      var eind = iE;
+      if (kost[eind] === Infinity) for (var a = 1; a <= N; a++) { if (eind - a >= 0 && kost[eind - a] < Infinity) { eind -= a; break; } if (eind + a <= N && kost[eind + a] < Infinity) { eind += a; break; } }
+      return {plan: pad(eind), rond: pad(i0)};
+    }
+    // De correctie is min(factor × ontladen naar het net, laden uit het net): elke weging λ van die twee geeft een plan
+    // dat haalbaar is; hoe meer wegingen, hoe dichter bij het echte optimum (drie rondes lieten in een proef tot 8% van
+    // het maximum liggen). Het blijft een benadering: de weergave noemt het maximum vanaf 2027 daarom geen bovengrens.
+    function beste(daUit) {
+      var z = zoek(null, daUit), plan = z.plan, rond = z.rond;
+      if (corr) [[1, 0], [0.75, 0.25], [0.5, 0.5], [0.25, 0.75], [0, 1]].forEach(function (m) {
+        var y = zoek(m, daUit);
+        if (y.plan.kosten.kosten < plan.kosten.kosten - 1e-9) plan = y.plan;
+        if (y.rond.kosten.kosten < rond.kosten.kosten - 1e-9) rond = y.rond;
+      });
+      return {plan: plan, rond: rond};
+    }
+    // Met verkoop op day-ahead (het plan dat wordt getoond) en zonder (wat met de markten van Balans nu kan). Met één
+    // prijsreeks is er geen verschil.
+    var metDa = beste(true), zonder = markten ? beste(false) : metDa, plan = metDa.plan, rond = metDa.rond;
+    // De werkelijke dag, per kwartier en per markt.
+    var echt = [], echtEur = 0, onbekend = 0, segm = {};
+    function seg(id) { return segm[id] || (segm[id] = {kwh: 0, eur: 0, kwartieren: 0, alt: {}}); }
+    function alt(sg, naam, kwh, eigen, anders, afname) {
+      var a = sg.alt[naam] || (sg.alt[naam] = {kwh: 0, eigen: 0, eur: 0, kwartieren: 0, beter: 0, beterKwh: 0, beterEur: 0}), winst = afname ? eigen - anders : anders - eigen;
+      a.kwh += kwh; a.eigen += kwh * eigen; a.eur += kwh * anders; a.kwartieren++;
+      if (winst > 1e-6) { a.beter++; a.beterKwh += kwh; a.beterEur += kwh * winst; }
+    }
+    function nul() { return {laadKwh: 0, laadEur: 0, laadDaKwh: 0, ontKwh: 0, ontEur: 0, ontDaKwh: 0, huisKwh: 0}; }
+    var telPlan = nul(), telEcht = nul();
+    var DELEN = [['da', false, 'da'], ['oi', false, 'onb'], ['ai', false, 'afrr'], ['oe', true, 'onb'], ['ae', true, 'afrr']];
+    for (n = 0; n < T; n++) {
+      var A = bc[n] / e, B = bd[n] * e, rk = reken(n, A, B, gi[n], ge[n], true, false);
+      var s = {A: A, B: B, x: bc[n], y: bd[n], imp: gi[n], exp: ge[n], af: 0, via: rk.mL || rk.mO, kostBeste: rk.kost, kostZonderDa: M ? null : reken(n, A, B, gi[n], ge[n], false, false).kost}, k = rk.kost;
+      if (M) {
+        var restIn = gi[n], restUit = ge[n], meeste = 0.01, inEur = 0, uitEur = 0;
+        k = 0; s.markt = {}; s.via = null;
+        DELEN.forEach(function (m) {
+          var kwh = M[m[0]][n] / 1000, p = M[m[0] + 'p'][n];
+          if (!(kwh > 0) || p === null) return;
+          var prijs = beAllin(p / 1e5, m[1], jq[n]), sg = seg(m[0]);
+          sg.kwh += kwh; sg.eur += kwh * prijs; sg.kwartieren++; s.markt[m[0]] = kwh;
+          if (kwh > meeste) { meeste = kwh; s.via = m[2]; }
+          if (m[1]) {
+            uitEur += kwh * prijs; restUit -= kwh;
+            if (m[2] !== 'onb' && poe[n] !== null) alt(sg, 'onb', kwh, prijs, poe[n], false);
+            // Verkopen op day-ahead doet Balans niet; wat het had opgeleverd, staat er ter vergelijking bij.
+            alt(sg, 'da', kwh, prijs, pdx[n], false);
+          } else {
+            inEur += kwh * prijs; restIn -= kwh;
+            if (m[2] !== 'da') alt(sg, 'da', kwh, prijs, pda[n], true);
+            if (m[2] !== 'onb' && poi[n] !== null) alt(sg, 'onb', kwh, prijs, poi[n], true);
+          }
+        });
+        // Wat Balans niet per markt opgeeft, telt tegen de onbalansprijs van het plan.
+        if (restIn > 0.002) { inEur += restIn * pin[n]; onbekend += restIn; }
+        if (restUit > 0.002) { uitEur += restUit * pout[n]; onbekend += restUit; }
+        k = inEur - uitEur;
+        // Voor het overzicht: wat de accu uit het net laadde en erin terugleverde, tegen de gemiddelde prijs van dat kwartier.
+        var lN = Math.min(gi[n], A), oN = Math.min(ge[n], B);
+        if (lN > 0 && gi[n] > 0) { telEcht.laadKwh += lN; telEcht.laadEur += lN * inEur / gi[n]; telEcht.laadDaKwh += Math.min(lN, (s.markt.da || 0)); }
+        if (oN > 0 && ge[n] > 0) { telEcht.ontKwh += oN; telEcht.ontEur += oN * uitEur / ge[n]; }
+      } else {
+        telEcht.laadKwh += rk.laadNet; telEcht.laadEur += rk.laadNet * (rk.pL || 0); if (rk.mL === 'da') telEcht.laadDaKwh += rk.laadNet;
+        telEcht.ontKwh += rk.ontNet; telEcht.ontEur += rk.ontNet * (rk.pO || 0); if (rk.mO === 'da') telEcht.ontDaKwh += rk.ontNet;
+      }
+      telEcht.huisKwh += Math.max(0, B - Math.min(ge[n], B));
+      s.kost = k; echtEur += k; echt.push(s);
+    }
+    plan.lijst.forEach(function (st) {
+      telPlan.laadKwh += st.laadNet; telPlan.laadEur += st.laadNet * (st.pL || 0); if (st.mL === 'da') telPlan.laadDaKwh += st.laadNet;
+      telPlan.ontKwh += st.ontNet; telPlan.ontEur += st.ontNet * (st.pO || 0); if (st.mO === 'da') telPlan.ontDaKwh += st.ontNet;
+      telPlan.huisKwh += Math.max(0, st.B - st.ontNet);
+    });
+    // Dezelfde stroom op de beste toegestane markt, en wat de dag werkelijk kostte.
+    var besteLijst = echt.map(function (st) { return {kost: st.kostBeste, imp: st.imp, exp: st.exp, x: st.x, y: st.y}; });
+    var echtBeste = kosten(besteLijst), echtK = {kosten: M ? echtEur - echtBeste.corrEur : echtBeste.kosten, corrKwh: echtBeste.corrKwh, laad: echtBeste.laad, ont: echtBeste.ont};
+    // 7.9: stil regelt de zon niet terug. Terugregelen is sturing: het plan mag het, de werkelijke dag deed het niet.
+    // Eerder zat het wel in stil, waardoor een accu die niets deed op een dag met negatieve prijzen een negatieve
+    // opbrengst kreeg (review 21-12-2026).
+    var stil = kosten(huis.map(function (h, t) { return stroom(t, 0, true, true); })).kosten;
+    function lading(cInh) { return o.min + cInh / o.kwh; }
+    function actie(st, h) {
+      if (st.A > 0.01 && st.A >= st.B) return st.imp > 0.01 ? 'net-laden' : 'zon-laden';
+      // 7.9: "ontladen naar het net" als minstens de helft van wat de accu levert het net op gaat; anders leeft vooral
+      // het huis ervan. Eerder telde elke teruglevering boven 0,01 kWh, ook als bijna alles naar het huis ging.
+      if (st.B > 0.01) return st.exp > 0.01 && st.exp >= st.B / 2 ? 'net-ontladen' : 'accu-huis';
+      if (st.af > 0.01) return 'terugregelen';
+      return h > 0.01 ? 'net-huis' : h < -0.01 ? 'zon-net' : 'rust';
+    }
+    var kwartieren = [];
+    for (n = 0; n < T; n++) {
+      var pl = plan.lijst[n], ec = echt[n];
+      kwartieren.push({t: dag.t + n * 900000, huis: huis[n], pin: pin[n], pout: pout[n], pda: pda[n], pdx: pdx[n], poi: poi[n], poe: poe[n], kaal: P.da[n],
+        plan: Object.assign({actie: actie(pl, huis[n] + idle), soc: lading(plan.pad[n + 1] * d)}, pl),
+        echt: Object.assign({actie: actie(ec, huis[n] + idle), soc: lading(Math.min(U, Math.max(0, start + rel[n + 1])))}, ec)});
+    }
+    // 7.9: zonder opgave per markt telt de werkelijke dag tegen de beste toegestane markt; voor zonderDa is dat dan
+    // ook zonder verkoop op day-ahead. Eerder kreeg de werkelijke dag die verkoop wel en het plan niet, wat een score
+    // boven de 100% kon geven (review 21-12-2026).
+    var echtZonderDa = M || !markten ? echtK.kosten : kosten(echt.map(function (st) { return {kost: st.kostZonderDa, imp: st.imp, exp: st.exp, x: st.x, y: st.y}; })).kosten;
+    function uitkomst(b, echtKosten) {
+      var max = stil - b.rond.kosten.kosten, gemist = echtKosten - b.plan.kosten.kosten;
+      return {max: max, plan: b.plan.kosten.kosten, gemist: gemist, opbrengst: max - gemist, score: max >= 0.25 ? (max - gemist) / max : null};
+    }
+    var u = uitkomst(metDa, echtK.kosten);
+    return {ok: true, jaar: j.jaar, jaren: jaren, regels: j, regelsEind: jq[T - 1], kwartieren: kwartieren, plan: plan.kosten, echt: echtK, stil: stil, rond: rond.kosten.kosten,
+      max: u.max, gemist: u.gemist, gemistMarkt: echtK.kosten - echtBeste.kosten, gemistMoment: echtBeste.kosten - plan.kosten.kosten,
+      opbrengst: u.opbrengst, score: u.score, zonderDa: uitkomst(zonder, echtZonderDa), som: {plan: telPlan, echt: telEcht},
+      // volledig = van elk kwartier is de onbalansprijs voor afnemen en terugleveren bekend. Zo niet, dan is het maximum
+      // niet te berekenen: de weergave toont dan geen score en geen plan (besluit van de beheerder, 11-12-2026).
+      markten: markten, markt: M ? segm : null, marktVolledig: M ? M.volledig !== false : null, onbekendKwh: onbekend, prijsMis: mis, volledig: mis === 0,
+      // Gemeld pas boven 3% van de capaciteit: een gewone volle cyclus komt door meetfouten net over de grens.
+      // verschoven: de gemeten lading paste niet bij het verloop van de periode en is meer dan 3% van de capaciteit opgeschoven.
+      start: {kwh: start, soc: lading(start), gemeten: o.soc0 !== null && beOvFinite(o.soc0), krap: krap && over > 0.03 * o.kwh,
+        verschoven: o.soc0 !== null && beOvFinite(o.soc0) && Math.abs(start - (o.soc0 - o.min) * o.kwh) > 0.03 * o.kwh, gemetenSoc: o.soc0 !== null && beOvFinite(o.soc0) ? o.soc0 : null},
+      eind: {soc: lading(plan.eind * d), afwijking: Math.abs(plan.eind - iE) * d, echt: lading(Math.min(U, Math.max(0, start + rel[T])))},
+      kw: kw, kwAuto: !(o.kw > 0), kwBron: o.kw > 0 ? o.kwBron || 'instelling' : 'dag', kwh: o.kwh, kwhBron: o.kwhBron || 'instelling', min: o.min,
+      // 7.9: het verliesmodel waarmee is gerekend (idle in kWh per kwartier), voor beOptDobbel.
+      verlies: {e: e, rho: rho, idle: idle}};
+  }
+  // Opeenvolgende kwartieren met dezelfde actie als blok: {van, tot, actie, kwh, prijs, via, onderbroken}. kwh = wat de
+  // actie verplaatste (laden en ontladen aan de wisselstroomkant, anders afname of teruglevering); prijs = de naar kWh
+  // gewogen all-in prijs van die stroom (de markt waarop is geladen of ontladen; bij leven uit het net en uit de accu de
+  // onbalansprijs voor afnemen, bij zon naar het net die voor terugleveren); via = kWh per markt ('da', 'onb', 'afrr')
+  // voor wat de accu met het net uitwisselde.
+  // glad: een blok van hooguit een halfuur tussen twee blokken met dezelfde actie gaat daarin op (onderbroken = true);
+  // bij bijna gelijke prijzen wisselt het plan anders elk kwartier.
+  function beOptimaalBlokken(kwartieren, kant, glad) {
+    var blokken = [];
+    kwartieren.forEach(function (k) {
+      var s = k[kant], a = s.actie, kwh = a === 'net-laden' || a === 'zon-laden' ? s.A : a === 'net-ontladen' || a === 'accu-huis' ? s.B : a === 'net-huis' ? s.imp : a === 'zon-net' ? s.exp : a === 'terugregelen' ? s.af : 0;
+      var prijs = a === 'net-laden' ? (beOvFinite(s.pL) ? s.pL : k.pin) : a === 'net-ontladen' ? (beOvFinite(s.pO) ? s.pO : k.pout) : a === 'net-huis' || a === 'accu-huis' ? k.pin : a === 'zon-net' ? k.pout : null;
+      var b = blokken[blokken.length - 1];
+      if (!b || b.actie !== a) blokken.push(b = {van: k.t, tot: k.t + 900000, actie: a, kwh: 0, euro: 0, prijsKwh: 0, via: {}, onderbroken: false});
+      b.tot = k.t + 900000; b.kwh += kwh;
+      if (prijs !== null) { b.euro += kwh * prijs; b.prijsKwh += kwh; }
+      if (s.via && (a === 'net-laden' || a === 'net-ontladen')) b.via[s.via] = (b.via[s.via] || 0) + kwh;
+    });
+    if (glad) for (var i = 1; i < blokken.length - 1; i++) {
+      var v = blokken[i - 1], m = blokken[i], w = blokken[i + 1];
+      if (m.tot - m.van > 1800000 || v.actie !== w.actie) continue;
+      v.tot = w.tot; v.kwh += w.kwh; v.euro += w.euro; v.prijsKwh += w.prijsKwh; v.onderbroken = true;
+      Object.keys(w.via).forEach(function (x) { v.via[x] = (v.via[x] || 0) + w.via[x]; });
+      blokken.splice(i, 2); i = Math.max(0, i - 2);
+    }
+    blokken.forEach(function (b) { b.prijs = b.prijsKwh > 0.001 ? b.euro / b.prijsKwh : null; });
+    return blokken;
+  }
+  var BE_OPT_NAAM = {'net-laden': 'Laden uit het net', 'zon-laden': 'Laden met zonnestroom', 'net-ontladen': 'Ontladen naar het net', 'accu-huis': 'Leven uit de accu',
+    'net-huis': 'Leven uit het net', 'zon-net': 'Zonnestroom naar het net', 'terugregelen': 'Zon terugregelen (negatieve prijs)', 'rust': 'Niets te doen'};
+  var BE_OPT_BRON = {coulomb: ' (uit de Coulombtelling)', balans: ' (opgave van Balans)'};
+  var BE_OPT_MARKT = {da: 'day-ahead', onb: 'onbalans', afrr: 'aFRR'};
+  // Tekst van buiten (een foutmelding) veilig in HTML.
+  function beOptTekst(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]; }); }
+  // De markten van een blok of kwartier in woorden: "day-ahead", of "day-ahead 60%, onbalans 40%".
+  function beOptViaTekst(via) {
+    var namen = Object.keys(via || {}).filter(function (m) { return via[m] > 0.005; }).sort(function (a, b) { return via[b] - via[a]; }), som = namen.reduce(function (s, m) { return s + via[m]; }, 0);
+    if (!namen.length) return '';
+    if (namen.length === 1 || via[namen[0]] / som > 0.95) return BE_OPT_MARKT[namen[0]];
+    return namen.map(function (m) { return BE_OPT_MARKT[m] + ' ' + beOvGetal(via[m] / som * 100, 0) + '%'; }).join(', ');
+  }
+  // De kern van de pagina: hoeveel van het maximum de werkelijke sturing haalde.
+  function beOptScoreHtml(r) {
+    function tegel(naam, waarde, uitleg) { return '<div><small>' + naam + '</small><b>' + waarde + '</b>' + (uitleg ? '<span>' + uitleg + '</span>' : '') + '</div>'; }
+    var html = '<div class="opt-kern">';
+    if (r.score === null) {
+      html += '<div class="opt-pct"><b>—</b><span>Deze dag viel er met de accu weinig te halen: hooguit ' + beOvGeld(Math.max(0, r.max)) + '.</span></div>';
+    } else {
+      var pct = Math.round(r.score * 100), breed = Math.max(0, Math.min(100, pct));
+      // 7.9: kwam de sturing slechter uit dan een accu die niets doet, dan is er niets van het maximum gehaald; een
+      // negatief percentage ("−95% van het maximum gehaald", gezien 22-12-2026) zegt niets.
+      var verlies = r.opbrengst < -0.005;
+      if (verlies) pct = 0;
+      html += '<div class="opt-pct"><b>' + Math.max(0, pct) + '%</b><span>van het maximum gehaald' + (verlies ? '; de sturing kostte ' + beOvGeld(-r.opbrengst) + ' meer dan een accu die niets doet' : '') + '</span>' +
+        '<div class="opt-meter" role="img" aria-label="' + Math.max(0, pct) + '% van het maximum"><i style="width:' + breed + '%"></i></div></div>';
+    }
+    html += tegel('Maximaal haalbaar', beOvGeld(r.max), 'beste plan achteraf') +
+      tegel('Gehaald', r.opbrengst < -0.004 ? '− ' + beOvGeld(-r.opbrengst) : beOvGeld(r.opbrengst), 'werkelijke sturing') +
+      tegel(r.gemist < -0.004 ? 'Beter dan het plan' : 'Gemist', beOvGeld(Math.abs(r.gemist)), '') + '</div>';
+    var zin = 'Opbrengst = wat de dag goedkoper werd dan met een accu die niets doet, gecorrigeerd voor wat er aan het eind van de dag meer of minder in de accu zat dan aan het begin. Het maximum is het beste plan met perfecte kennis vooraf van prijzen, verbruik en zon' +
+      // Het plan verplaatst de lading in vaste stappen (beOptimaal). Een klein huisverbruik kan het daarmee niet precies uit de
+      // accu volgen; zonder saldering kost dat geld, en dan kan een accu die alleen het huis volgt boven het maximum uitkomen
+      // (review 22-12-2026: 196% in een proef). Nog niet opgelost; de tekst zegt het.
+      ((r.regelsEind || r.regels).oud ? ': een bovengrens die niemand vooraf haalt.' : ': niemand haalt dat vooraf. Vanaf 2027 is het een benadering die te laag kan uitvallen: het plan rekent in vaste stappen en kan een klein huisverbruik niet precies uit de accu volgen (zonder saldering scheelt dat geld)' +
+        ((r.regelsEind || r.regels).correctie ? ', en de correctie thuisbatterij is in het zoeken benaderd.' : '.'));
+    if (r.opbrengst < -0.004) zin += ' De werkelijke sturing kostte deze dag ' + beOvGeld(-r.opbrengst) + ' meer dan een accu die niets doet.';
+    if (r.gemist < -0.004) zin += ' De werkelijke sturing deed het beter dan het plan: aFRR zit niet in het plan, de gemeten verliezen kunnen lager zijn dan je verliesmodel, en het plan rekent in vaste stappen' + ((r.regelsEind || r.regels).oud ? '.' : ' (zie hierboven).');
+    html += '<p class="help">' + zin + '</p>';
+    // Verkopen op day-ahead doet Balans niet; het plan mag het wel, om te laten zien wat het zou opleveren.
+    var z = r.zonderDa;
+    if (r.markten && z && Math.abs(r.max - z.max) >= 0.005) html += '<p class="opt-da"><strong>Verkopen op day-ahead</strong> doet Balans niet. Het beste plan mag het hier wel: dat levert deze dag ' + beOvGeld(r.max - z.max) + ' extra op. ' +
+      'Met alleen de markten die Balans nu gebruikt, was het maximum ' + beOvGeld(z.max) + (z.score === null ? '.' : z.opbrengst < -0.005 ? ' en haalde de werkelijke sturing daar niets van.' : ' en haalde de werkelijke sturing daarvan ' + Math.max(0, Math.round(z.score * 100)) + '%.') + '</p>';
+    else if (r.markten && z) html += '<p class="help">Verkopen op day-ahead (doet Balans niet) had deze dag niets extra opgeleverd.</p>';
+    if (r.markt && Math.abs(r.gemist) >= 0.005) {
+      var deel = function (v) { return Math.abs(v) < 0.005 ? 'geen verschil' : beOvGeld(Math.abs(v)) + (v > 0 ? ' gemist' : ' gewonnen'); };
+      html += '<div class="table-wrap"><table class="za-table"><thead><tr><th scope="col">Waar zit het verschil met het beste plan?</th><th scope="col">Bedrag</th></tr></thead><tbody>' +
+        '<tr><th scope="row">Marktkeuze: dezelfde stroom, per kwartier op de beste toegestane markt</th><td>' + deel(r.gemistMarkt) + '</td></tr>' +
+        '<tr><th scope="row">Moment: op andere kwartieren laden en ontladen</th><td>' + deel(r.gemistMoment) + '</td></tr>' +
+        '<tr class="known-row"><th scope="row">Samen</th><td>' + deel(r.gemist) + '</td></tr></tbody></table></div>';
+    }
+    return html;
+  }
+  // Per markt wat Balans deed, en wat dezelfde stroom op de andere markt had gekost of opgebracht.
+  function beOptMarktHtml(r) {
+    if (!r.markt) return '';
+    var rijen = [['da', 'Inkoop op day-ahead', true], ['oi', 'Inkoop op onbalans', true], ['ai', 'Inkoop op aFRR', true], ['oe', 'Verkoop op onbalans', false], ['ae', 'Verkoop op aFRR', false]];
+    var html = '', mist = false;
+    rijen.forEach(function (rij) {
+      var s = r.markt[rij[0]];
+      if (!s || s.kwh < 0.005) return;
+      var ander = [], beter = [];
+      // Zonder onbalansprijs in geen enkel kwartier van dit deel valt er niets te vergelijken: dat staat er dan.
+      if (rij[0] !== 'oi' && rij[0] !== 'oe' && !(s.alt.onb && s.alt.onb.kwh >= 0.005)) { ander.push('Op onbalans: geen prijs bekend'); mist = true; }
+      ['da', 'onb'].forEach(function (naam) {
+        var a = s.alt[naam];
+        if (!a || a.kwh < 0.005) return;
+        var v = rij[2] ? a.eigen - a.eur : a.eur - a.eigen;
+        ander.push('Op ' + BE_OPT_MARKT[naam] + (naam === 'da' && !rij[2] ? ' (doet Balans niet)' : '') + ': gem. € ' + beOvGetal(a.eur / a.kwh, 3) + ' · ' + (Math.abs(v) < 0.005 ? 'even duur' : beOvGeld(Math.abs(v)) + (rij[2] ? (v > 0 ? ' goedkoper' : ' duurder') : (v > 0 ? ' meer opbrengst' : ' minder opbrengst'))) +
+          (s.kwh - a.kwh > 0.05 ? ' <span class="opt-klein">(' + beOvGetal(s.kwh - a.kwh, 1) + ' kWh niet vergeleken: geen onbalansprijs bekend)</span>' : ''));
+        if (s.kwh - a.kwh > 0.05) mist = true;
+        beter.push(a.beter ? BE_OPT_MARKT[naam] + ' in ' + a.beter + ' van ' + a.kwartieren + ' kwartieren: ' + beOvGeld(a.beterEur) : BE_OPT_MARKT[naam] + ': in geen enkel kwartier');
+      });
+      html += '<tr><th scope="row">' + rij[1] + '</th><td>' + beOvGetal(s.kwh, 1) + ' kWh</td><td>€ ' + beOvGetal(s.eur / s.kwh, 3) + '</td><td>' + beOvGeld(s.eur) + '</td>' +
+        '<td class="opt-links">' + (ander.join('<br>') || '—') + '</td><td class="opt-links">' + (beter.join('<br>') || '—') + '</td></tr>';
+    });
+    if (!html) return '';
+    return '<h3 class="opt-titel">Op welke markt handelde Balans, en had dat beter gekund?</h3><div class="table-wrap"><table class="za-table opt-markt"><thead><tr>' +
+      '<th scope="col">Wat Balans deed</th><th scope="col">Volume</th><th scope="col">Gem. prijs</th><th scope="col">Bedrag</th><th scope="col" class="opt-links">Dezelfde stroom op de andere markt</th><th scope="col" class="opt-links">Alleen de kwartieren waar die beter was</th>' +
+      '</tr></thead><tbody>' + html + '</tbody></table></div>' +
+      '<p class="help">Prijzen all-in per kWh. Dit is achteraf bekeken: de day-ahead-prijs ligt een dag vooraf vast, de onbalansprijs is pas na het kwartier bekend. aFRR is niet vrij te kiezen (TenneT roept het af) en zit daarom niet als keuze in het plan. Bij inkoop is alleen het laden van de accu op day-ahead realistisch; het huis loopt altijd op onbalans.' +
+      (r.onbekendKwh > 0.05 ? ' Van ' + beOvGetal(r.onbekendKwh, 1) + ' kWh gaf Balans geen markt op; die telt tegen de prijs van het plan.' : '') + '</p>' +
+      (mist ? '<p class="help">Waarom ontbreekt een onbalansprijs? Die is er alleen voor kwartieren waarin Balans zelf iets op onbalans afrekende, en voor kwartieren die de plugin zag terwijl het dashboard open stond (hooguit 60 dagen terug). ' +
+        'Een kwartier dat helemaal op day-ahead of aFRR is afgerekend terwijl het dashboard dicht was, heeft er geen; dat deel blijft buiten de vergelijking.</p>' : '');
+  }
+  // De weergave op de pagina "Beste plan achteraf": de dag kiezen (met vorige en volgende), de score, de markten, de
+  // grafieken (beOptGrafiekHtml), het plan in blokken en de kwartieren. ctx = {dag, dagen, res (beOptimaal) of reden,
+  // fout (tekst bij reden 'fout'), open (de tabel per kwartier uitgeklapt)}.
+  function beOptimaalHtml(ctx) {
+    function p(t) { return '<p class="help">' + t + '</p>'; }
+    function pct(v) { return beOvGetal(v * 100, 0) + '%'; }
+    function prijs(v) { return v === null || !beOvFinite(v) ? '—' : '€ ' + beOvGetal(v, 3); }
+    var tijd = beOvTijd, plek = ctx.dagen.indexOf(ctx.dag);
+    var html = '<div class="opt-dagkeuze"><button type="button" data-opt-stap="-1"' + (plek > 0 ? '' : ' disabled') + ' aria-label="Vorige dag">‹</button>' +
+      '<label>Dag <select id="za-opt-dag">' +
+      ctx.dagen.map(function (k) { return '<option value="' + k + '"' + (k === ctx.dag ? ' selected' : '') + '>' + (k === 'nu' ? 'Afgelopen 24 uur' : beOvDagTekst(k) + ' ' + k.slice(0, 4)) + '</option>'; }).join('') + '</select></label>' +
+      '<button type="button" data-opt-stap="1"' + (plek >= 0 && plek < ctx.dagen.length - 1 ? '' : ' disabled') + ' aria-label="Volgende dag">›</button></div>';
+    var r = ctx.res;
+    if (!r || !r.ok) {
+      var reden = r && r.reden || ctx.reden;
+      // 7.9: de afgelopen 24 uur komen uit de metingen van het dashboard, niet uit de dagverwerking van Balans.
+      if (ctx.dag === 'nu' && (reden === 'data' || reden === 'prijs' || reden === 'bezig' || reden === 'fout')) return html + p(
+        reden === 'bezig' ? 'De metingen van de afgelopen 24 uur worden opgehaald…'
+        : reden === 'prijs' ? 'De day-ahead-prijzen van de afgelopen 24 uur komen nog binnen.'
+        : reden === 'fout' ? 'De metingen ophalen is mislukt' + (ctx.fout ? ' (' + beOptTekst(ctx.fout) + ')' : '') + '. Kies "Afgelopen 24 uur" opnieuw om het nog eens te proberen.'
+        : 'De metingen van de afgelopen 24 uur zijn niet compleet. Balans bewaart ze ongeveer 25 uur per meting van enkele seconden; ontbreekt er meer dan een halfuur, dan is het plan niet te berekenen. Kies een eerdere dag.');
+      return html + p(reden === 'capaciteit' ? 'De capaciteit van je accu is nog niet bekend: de opgave van Balans komt nog binnen, of vul hem in bij Tarieven en verliezen.'
+        : reden === 'prijs' ? 'De day-ahead-prijzen van deze dag komen nog binnen.'
+        : reden === 'bezig' ? 'De gegevens van deze dag worden opgehaald…'
+        : reden === 'nietverwerkt' ? 'Balans heeft deze dag nog niet verwerkt; dat gebeurt meestal in de loop van de dag erna. Kies een eerdere dag, of kijk op Actueel bij "Gemiste handel" voor de afgelopen 24 uur.'
+        : reden === 'pauze' ? 'Balans vraagt om een korte pauze tussen de verzoeken. De pagina probeert het daarna vanzelf opnieuw.'
+        : reden === 'fout' ? 'Ophalen mislukt' + (ctx.fout ? ' (' + beOptTekst(ctx.fout) + ')' : '') + '. Kies de dag opnieuw om het nog eens te proberen.'
+        : 'Voor deze dag heeft Balans geen bruikbare kwartierdata.');
+    }
+    if (!r.volledig) {
+      return beOptVensterTaal(r, html + '<div class="opt-waarschuwing" role="alert"><strong>Het beste plan is voor deze dag niet te berekenen.</strong>' +
+        '<p>Van ' + r.prijsMis + ' van de ' + r.kwartieren.length + ' kwartieren ontbreekt de onbalansprijs. Zonder die prijzen klopt het maximum niet en zou het percentage een vertekend beeld geven. ' +
+        'Daarom staan hier geen score, geen plan en geen grafieken.</p><p>' + beOptTennetTekst(ctx.tennet, r.kwartieren[0].t, r.kwartieren[r.kwartieren.length - 1].t + 900000) + '</p></div>' +
+        beOptMarktHtml(r) +
+        p('Stroomkosten van deze dag met de werkelijke sturing: ' + beOvKostenTekst(r.echt.kosten) + (r.markt ? ', tegen wat Balans per markt afrekende' : '') + ', met de energiebelasting van ' + (r.jaren || [r.jaar]).join(' en ') + '.'));
+    }
+    html += beOptScoreHtml(r) + beOptVergelijkHtml(r) + beOptGrafiekHtml(r) + beOptMarktHtml(r) + beOptDobbelHtml(r, ctx.dobbel);
+    var blokken = beOptimaalBlokken(r.kwartieren, 'plan', true);
+    html += '<h3 class="opt-titel">Wanneer was wat slim?</h3><ul class="za-plan" style="margin:0;padding-left:18px">' + blokken.filter(function (b) { return b.actie !== 'rust' && (b.tot - b.van >= 1800000 || b.kwh >= 0.5); }).map(function (b) {
+      var via = beOptViaTekst(b.via);
+      return '<li><strong>' + tijd.format(new Date(b.van)) + '–' + tijd.format(new Date(b.tot)) + '</strong> · ' + BE_OPT_NAAM[b.actie] + (via ? ' via ' + via : '') + (b.kwh >= 0.05 ? ' · ' + beOvGetal(b.kwh, 1) + ' kWh' : '') +
+        (b.prijs !== null ? ' · gem. € ' + beOvGetal(b.prijs, 3) + ' per kWh' : '') + (b.onderbroken ? ' · met korte onderbrekingen' : '') + '</li>';
+    }).join('') + '</ul>';
+    function kant(s) { var via = s.markt ? beOptViaTekst(beOptViaVan(s.markt)) : s.via && (s.actie === 'net-laden' || s.actie === 'net-ontladen') ? BE_OPT_MARKT[s.via] : ''; return BE_OPT_NAAM[s.actie] + (via ? ' · ' + via : ''); }
+    var rijen = r.kwartieren.map(function (k) {
+      return '<tr><th scope="row">' + tijd.format(new Date(k.t)) + '</th><td>' + prijs(k.pda) + '</td>' + (r.markten ? '<td>' + prijs(k.poi) + '</td><td>' + prijs(k.poe) + '</td>' : '<td>' + prijs(k.pout) + '</td>') + '<td>' + beOvGetal(k.huis, 2) + '</td>' +
+        '<td class="opt-links">' + kant(k.plan) + '</td><td>' + pct(k.plan.soc) + '</td><td class="opt-links">' + kant(k.echt) + '</td><td>' + pct(k.echt.soc) + '</td></tr>';
+    }).join('');
+    html += '<details id="za-opt-kwartieren" style="margin-top:10px"' + (ctx.open ? ' open' : '') + '><summary>Per kwartier: plan en werkelijk</summary><div class="table-wrap"><table class="za-table"><thead><tr>' +
+      '<th scope="col">Kwartier</th><th scope="col">Day-ahead afnemen</th>' + (r.markten ? '<th scope="col">Onbalans afnemen</th><th scope="col">Onbalans terugleveren</th>' : '<th scope="col">Terugleveren</th>') +
+      '<th scope="col">Huis zonder accu, kWh</th><th scope="col" class="opt-links">Plan</th><th scope="col">Lading plan</th><th scope="col" class="opt-links">Werkelijk</th><th scope="col">Lading werkelijk</th>' +
+      '</tr></thead><tbody>' + rijen + '</tbody></table></div>' + p('Prijzen all-in in € per kWh. Huis zonder accu: positief = afname, negatief = teruglevering. Lading in procenten van de capaciteit.') + '</details>';
+    html += p('Uitgangspunten: lading om middernacht ' + pct(r.start.soc) + (r.start.verschoven ? ' (gemeten ' + pct(r.start.gemetenSoc) + '; aangepast, want die past niet bij wat de accu daarna laadde en ontlaadde)' : r.start.gemeten ? ' (gemeten)' : ' (afgeleid uit het verloop van de dag)') + (r.start.krap ? '; de werkelijke dag ging verder heen en weer dan de capaciteit toelaat, controleer de capaciteit' : '') +
+      '; aan het eind van de dag ' + pct(r.eind.soc) + (r.eind.afwijking > 0.05 ? ' (werkelijk ' + pct(r.eind.echt) + '; met dit vermogen niet precies te halen)' : ', net als werkelijk') +
+      '. Capaciteit ' + beOvGetal(r.kwh, 1) + ' kWh' + (BE_OPT_BRON[r.kwhBron] || '') + ', laagste lading ' + pct(r.min) + ', vermogen ' + beOvGetal(r.kw, 1) + ' kW' + (r.kwAuto ? ' (het hoogste van die dag)' : BE_OPT_BRON[r.kwBron] || '') +
+      ', rendement en stilstandsverbruik uit je verliesmodel. Stroomkosten van de dag: werkelijk ' + beOvKostenTekst(r.echt.kosten) + ', beste plan ' + beOvKostenTekst(r.plan.kosten) + ', accu die niets doet ' + beOvKostenTekst(r.stil) +
+      '. Prijzen: ' + (r.markten ? 'per kwartier de day-ahead-prijs en de onbalansprijs. Het plan laadt en ontlaadt op de voordeligste van de twee; het huis neemt altijd af op onbalans. Op onbalans komt het huisverbruik bovenop het laadvermogen; op day-ahead blijven huis en accu samen binnen het vermogen. Wat het net op gaat, is wat de accu levert min wat het huis gebruikt' : 'de day-ahead-prijs per kwartier') +
+      ', met Balans’ opslag van € 0,02 en ' + beOptRegelsTekst(r) +
+      (r.markt ? ' De werkelijke dag telt tegen wat Balans per markt afrekende, aFRR inbegrepen.' + (r.marktVolledig === false ? ' Die opgave is voor deze dag niet volledig; de werkelijke kosten zijn daardoor minder zeker.' : '') : ' Ook de werkelijke sturing is tegen de prijzen van het plan gerekend.') +
+      (r.plan.corrKwh > 0.05 || r.echt.corrKwh > 0.05 ? ' Correctie thuisbatterij: plan ' + beOvGetal(r.plan.corrKwh, 1) + ' kWh, werkelijk ' + beOvGetal(r.echt.corrKwh, 1) + ' kWh zonder energiebelasting.' : '') +
+      ' Verbruik en opwek zijn die van de dag zelf.');
+    return beOptVensterTaal(r, html);
+  }
+  // De regels van het jaar in woorden; in een venster over de jaarwisseling die van beide jaren.
+  function beOptRegelsTekst(r) {
+    function een(g) { return g.oud ? 'met saldering' : 'zonder saldering en zonder btw op teruglevering' + (g.correctie ? ', met de correctie thuisbatterij (deze dag als periode)' : ''); }
+    var eind = r.regelsEind || r.regels;
+    if (!r.jaren || r.jaren.length < 2 || eind.jaar === r.regels.jaar) return 'de energiebelasting van ' + r.jaar + ', ' + een(r.regels) + '.';
+    return 'de regels van elk jaar: ' + r.regels.jaar + ' ' + een(r.regels) + '; ' + eind.jaar + ' ' + een(eind) + '.';
+  }
+  // 7.9: dezelfde weergave voor de afgelopen 24 uur (r.venster): de zinnen over "deze dag" en middernacht in woorden
+  // die bij een venster passen. Alleen vaste zinsdelen uit beOptScoreHtml, beOptVergelijkHtml en beOptimaalHtml.
+  var BE_OPT_VENSTER_TAAL = [
+    ['Deze dag viel er met de accu weinig te halen', 'In deze 24 uur viel er met de accu weinig te halen'],
+    ['wat de dag goedkoper werd dan met een accu die niets doet, gecorrigeerd voor wat er aan het eind van de dag meer of minder in de accu zat dan aan het begin', 'wat deze 24 uur goedkoper waren dan met een accu die niets doet, gecorrigeerd voor wat er aan het eind meer of minder in de accu zat dan aan het begin'],
+    ['De werkelijke sturing kostte deze dag ', 'De werkelijke sturing kostte in deze 24 uur '],
+    ['dat levert deze dag ', 'dat levert in deze 24 uur '],
+    ['had deze dag niets extra opgeleverd', 'had in deze 24 uur niets extra opgeleverd'],
+    ['voor deze dag niet te berekenen', 'voor deze 24 uur niet te berekenen'],
+    ['Stroomkosten van deze dag met', 'Stroomkosten van deze 24 uur met'],
+    [', tegen wat Balans per markt afrekende,', ', tegen de prijzen die Actueel per kwartier toonde,'],
+    ['lading om middernacht ', 'lading aan het begin '],
+    ['(afgeleid uit het verloop van de dag)', '(afgeleid uit het verloop)'],
+    ['de werkelijke dag ging verder heen en weer', 'de accu ging verder heen en weer'],
+    ['; aan het eind van de dag ', '; aan het eind '],
+    ['(het hoogste van die dag)', '(het hoogste van deze 24 uur)'],
+    ['(deze dag als periode)', '(deze 24 uur als periode)'],
+    [' De werkelijke dag telt tegen wat Balans per markt afrekende, aFRR inbegrepen.', ' De werkelijke uren tellen tegen de prijzen die Actueel per kwartier toonde (in een ingepland kwartier de afname tot het plan op day-ahead, de rest op aFRR of onbalans), aFRR inbegrepen. Dat is nog niet de afrekening van Balans.'],
+    ['Die opgave is voor deze dag niet volledig', 'Die prijzen zijn voor deze 24 uur niet volledig'],
+    [' Verbruik en opwek zijn die van de dag zelf.', ' Verbruik en opwek zijn die van deze 24 uur zelf.'],
+    ['<th scope="col">Deze dag</th>', '<th scope="col">Deze 24 uur</th>'],
+    ['Stroomkosten van de dag', 'Stroomkosten van deze 24 uur'],
+    // Wat hierboven niet precies is genoemd.
+    ['had deze dag ', 'had in deze 24 uur '], ['Deze dag', 'Deze 24 uur'], ['deze dag', 'deze 24 uur'], ['van de dag', 'van deze 24 uur'], ['die dag', 'die 24 uur'],
+    ['De werkelijke dag', 'De werkelijke uren'], ['de werkelijke dag', 'de werkelijke uren']
+  ];
+  function beOptVensterTaal(r, html) {
+    if (!r || !r.venster) return html;
+    BE_OPT_VENSTER_TAAL.forEach(function (paar) { html = html.split(paar[0]).join(paar[1]); });
+    // De toelichting komt direct onder de dagkeuze.
+    var intro = '<p class="help" style="margin-top:0">De 24 uur van ' + beOvDagTekst(beOvDatum.format(new Date(r.venster.vanaf))) + ' ' + beOvTijd.format(new Date(r.venster.vanaf)) + ' tot ' +
+      beOvDagTekst(beOvDatum.format(new Date(r.venster.tot - 1))) + ' ' + (beOvTijd.format(new Date(r.venster.tot)) === '00:00' ? '24:00' : beOvTijd.format(new Date(r.venster.tot))) + ', uit de metingen van het dashboard. Balans heeft deze uren nog niet verwerkt; zodra dat is gebeurd, staat de dag in de lijst.</p>';
+    var plek = html.indexOf('</button></div>');
+    return plek < 0 ? intro + html : html.slice(0, plek + 15) + intro + html.slice(plek + 15);
+  }
+  // Wat er aan ontbrekende onbalansprijzen te doen is, in één of twee zinnen. t = de stand van de TenneT-koppeling
+  // (be_onbalans_plan_status_v1 uit afrr-market.js, plus aan = "Regelvermogen & biedingen" staat aan), of niets;
+  // van en tot = de dag in ms.
+  function beOptTennetTekst(t, van, tot) {
+    var uitleg = 'Een onbalansprijs is er alleen voor kwartieren waarin Balans zelf iets op onbalans afrekende, en voor kwartieren die de plugin zag terwijl het dashboard open stond. ';
+    // Staat het paneel uit, dan draait de TenneT-koppeling niet en is ook niet bekend of er een sleutel is.
+    if (t && t.aan === false) return uitleg + '“Regelvermogen &amp; biedingen” staat uit (Financieel, Instellingen &amp; uitleg, Weergave). Zet het aan en vul zo nodig je TenneT-sleutel in; dan haalt de plugin de officiële verrekenprijzen op.';
+    if (!t || !t.sleutel) return uitleg + 'Met een eigen TenneT-sleutel haalt de plugin de officiële verrekenprijzen van de afgelopen maand op: vul die in op Actueel, in het blok Regelvermogen onder “API-sleutel instellen”, en vraag bij TenneT ook toegang tot Settlement Prices aan.';
+    if (t.bezig) return 'De officiële verrekenprijzen worden nu bij TenneT opgehaald; deze pagina ververst vanzelf.';
+    // Een geslaagde aanvraag die deze dag dekte (de laatste). Viel die minstens twee dagen na de dag, dan komt er geen
+    // prijs meer bij en vraagt de plugin de dag niet opnieuw op.
+    // Een stuk dat tot "nu" reikte (open) dekt ook de afgelopen 24 uur: het eind daarvan ligt altijd na het stuk.
+    function dektStuk(g) { return !!g && g.start <= van && (g.end >= tot || (g.open === true && g.end > van)); }
+    var po = t.poging, dekt = dektStuk(po), tijd = dekt ? beOvTijd.format(new Date(po.op)) : '';
+    if (dekt && po.opslag) return 'TenneT gaf de prijzen om ' + tijd + ', maar ze pasten niet meer in de opslag van de browser. De plugin probeert het na zes uur opnieuw.';
+    var klaar = (Array.isArray(t.gedaan) ? t.gedaan : []).filter(dektStuk).sort(function (a, b) { return b.op - a.op; })[0];
+    if (klaar && klaar.op >= tot + 48 * 3600000) return 'TenneT heeft voor deze kwartieren geen officiële prijs (opgehaald op ' + beOvDagTekst(beOvDatum.format(new Date(klaar.op))) + ' om ' + beOvTijd.format(new Date(klaar.op)) + '). Officiële prijzen veranderen niet meer; de plugin vraagt deze dag alleen opnieuw op als er van de hele dag niets binnenkwam, hooguit eens per zes uur.';
+    if (dekt && po.fout && po.kleiner) return beOptTekst(po.fout) + ' De plugin vraagt binnen een paar minuten een korter bereik op; deze pagina ververst vanzelf.';
+    if (dekt && po.fout && po.geenToegang) return beOptTekst(po.fout) + ' Zolang de sleutel geen toegang heeft, haalt de plugin niets op.';
+    if (dekt && po.fout) return 'Ophalen bij TenneT mislukte om ' + tijd + ': ' + beOptTekst(po.fout) + ' De plugin probeert het na een kwartier opnieuw zolang deze pagina open staat.';
+    if (dekt) return 'TenneT gaf om ' + tijd + ' voor deze kwartieren (nog) geen officiële prijs. De prijzen van een dag komen meestal de dag erna; de plugin vraagt ze na zes uur opnieuw op.';
+    return 'De officiële verrekenprijzen worden bij TenneT opgevraagd' + (t.wacht > Date.now() ? ' (de aanvraagplanner wacht tot ' + beOvTijd.format(new Date(t.wacht)) + ')' : '') + '; deze pagina ververst vanzelf.';
+  }
+  // De markten van één werkelijk kwartier (kWh per marktdeel van Balans) als {da, onb, afrr}.
+  function beOptViaVan(markt) {
+    var uit = {};
+    [['da', 'da'], ['oi', 'onb'], ['ai', 'afrr'], ['oe', 'onb'], ['ae', 'afrr']].forEach(function (m) { if (markt[m[0]] > 0) uit[m[1]] = (uit[m[1]] || 0) + markt[m[0]]; });
+    return uit;
+  }
+  // De acties van het plan in vier groepen voor de kleuren van de grafiek. Drie kleuren (laden, ontladen naar het net,
+  // leven uit de accu) en grijs voor wat geen accuactie is; meer kleuren zijn niet uit elkaar te houden. De markt
+  // (day-ahead) is een arcering over dezelfde kleur.
+  var BE_OPT_GROEP = {'net-laden': 'laden', 'zon-laden': 'laden', 'net-ontladen': 'ontladen', 'accu-huis': 'accu', 'net-huis': 'net', 'zon-net': 'net', 'terugregelen': 'net', 'rust': 'net'};
+  var BE_OPT_GROEP_NAAM = {laden: 'Laden', ontladen: 'Ontladen naar het net', accu: 'Leven uit de accu'};
+  // Eén kwartier in woorden, voor de regel onder de grafieken bij het aanwijzen.
+  // dob (beOptDobbel, of niets): dan staat erbij wat de dobbelsteen in dat kwartier gooide.
+  function beOptKwartierTekst(r, n, dob) {
+    var k = r.kwartieren[n], ds = dob && dob.lijst[n];
+    if (!k) return '';
+    function p(v) { return '€ ' + beOvGetal(v, 3); }
+    function deel(s) {
+      var kwh = s.A > 0.01 && s.A >= s.B ? s.A : s.B > 0.01 ? s.B : 0, via = s.markt ? beOptViaTekst(beOptViaVan(s.markt)) : s.via ? BE_OPT_MARKT[s.via] : '';
+      return BE_OPT_NAAM[s.actie] + (via ? ' (' + via + ')' : '') + (kwh ? ', ' + beOvGetal(kwh, 1) + ' kWh' : '') +
+        (s.imp > 0.01 ? ', uit het net ' + beOvGetal(s.imp, 1) + ' kWh' : s.exp > 0.01 ? ', naar het net ' + beOvGetal(s.exp, 1) + ' kWh' : '') + ', lading daarna ' + beOvGetal(s.soc * 100, 0) + '%';
+    }
+    return beOvTijd.format(new Date(k.t)) + '–' + beOvTijd.format(new Date(k.t + 900000)) + ' · ' +
+      (r.markten ? 'day-ahead ' + p(k.pda) + ' · onbalans afnemen ' + (k.poi === null ? 'onbekend' : p(k.poi)) + ', terugleveren ' + (k.poe === null ? 'onbekend' : p(k.poe)) : 'afnemen ' + p(k.pin) + ', terugleveren ' + p(k.pout)) +
+      ' per kWh · Plan: ' + deel(k.plan) + ' · Werkelijk: ' + deel(k.echt) +
+      (ds ? ' · Dobbelsteen gooit ' + ds.oog + ': ' + BE_DOBBEL_NAAM[ds.wat] + (ds.A > 0.01 ? ', ' + beOvGetal(ds.A, 1) + ' kWh geladen' : ds.B > 0.01 ? ', ' + beOvGetal(ds.B, 1) + ' kWh ontladen' : '') + ', lading daarna ' + beOvGetal(ds.soc * 100, 0) + '%' : '');
+  }
+  // Plan tegenover werkelijk in getallen (r.som): wat de accu uit het net laadde, erin terugleverde en aan het huis gaf.
+  function beOptVergelijkHtml(r) {
+    var P = r.som.plan, E = r.som.echt;
+    function kwh(v) { return beOvGetal(v, 1) + ' kWh'; }
+    function met(v, eur) { return v < 0.05 ? '—' : kwh(v) + ' · gem. € ' + beOvGetal(eur / v, 3); }
+    function rij(naam, a, b, klasse) { return '<tr' + (klasse ? ' class="' + klasse + '"' : '') + '><th scope="row">' + naam + '</th><td>' + a + '</td><td>' + b + '</td></tr>'; }
+    return '<h3 class="opt-titel">Wat deed de accu: het beste plan tegenover de werkelijkheid</h3><div class="table-wrap"><table class="za-table opt-smal"><thead><tr><th scope="col">Deze dag</th><th scope="col">Beste plan</th><th scope="col">Werkelijk</th></tr></thead><tbody>' +
+      rij('Geladen uit het net', met(P.laadKwh, P.laadEur), met(E.laadKwh, E.laadEur)) +
+      (r.markten ? rij('<span class="opt-sub">waarvan op day-ahead</span>', P.laadDaKwh < 0.05 ? '—' : kwh(P.laadDaKwh), E.laadDaKwh < 0.05 ? '—' : kwh(E.laadDaKwh)) : '') +
+      rij('Ontladen naar het net', met(P.ontKwh, P.ontEur), met(E.ontKwh, E.ontEur)) +
+      (r.markten ? rij('<span class="opt-sub">waarvan op day-ahead</span>', P.ontDaKwh < 0.05 ? '—' : kwh(P.ontDaKwh), 'doet Balans niet') : '') +
+      rij('Huis uit de accu', P.huisKwh < 0.05 ? '—' : kwh(P.huisKwh), E.huisKwh < 0.05 ? '—' : kwh(E.huisKwh)) +
+      rij('Stroomkosten van de dag', beOvKostenTekst(r.plan.kosten), beOvKostenTekst(r.echt.kosten), 'known-row') +
+      '</tbody></table></div><p class="help">Prijzen all-in per kWh, aan de wisselstroomkant. Laden uit het net en ontladen naar het net tellen alleen wat de accu met het net uitwisselde; het huis leeft daarnaast uit het net of uit de accu. Een accu die niets doet, had deze dag ' + beOvKostenTekst(r.stil) + ' gekost.</p>';
+  }
+  /* 7.9: de dobbelsteen-EMS (idee van de beheerder, 22-12-2026): dezelfde uren als het beste plan achteraf, maar
+   * gestuurd door een dobbelsteen die elk kwartier wordt gegooid. Een ondergrens naast het maximum: zit de werkelijke
+   * sturing dichter bij het beste plan of bij de dobbelsteen?
+   * - 1 = laden op vol vermogen, 6 = ontladen op vol vermogen, 3 = de accu staat stil en het huis leeft uit het net
+   *   (zoals de beheerder ze noemde);
+   * - 2 en 4 = "niks doen": er gaat geen opdracht naar de accu. Hier uitgelegd als: de accu volgt dan het huis
+   *   (zonnestroom die overblijft opslaan, verbruik uit de accu), wat een thuisaccu zonder sturing doet. 5 noemde de
+   *   beheerder niet en telt ook zo. Aanname van de bouwer; BE_DOBBEL is de enige plek waar dit staat.
+   * Zelfde huis, zon, beginlading, capaciteit, vermogen en verliesmodel als het plan (r = de uitkomst van beOptimaal),
+   * en dezelfde prijzen met de regels van het jaar, de correctie thuisbatterij inbegrepen. Alles gaat tegen de
+   * onbalansprijs: wie pas in het kwartier zelf gooit, koopt niet een dag vooruit op day-ahead. De accu laadt en
+   * ontlaadt traploos (het plan telt de inhoud in stappen).
+   * De lading aan het eind verschilt van de werkelijke; dat verschil is verrekend tegen de gemiddelde onbalansprijs
+   * voor afnemen van die uren (bijladen of minder hoeven laden, door het laadrendement). Dat is een benadering.
+   * Uitkomst: toon = de eerste worp (per kwartier ogen, stroom en lading), en over aantal worpen het gemiddelde, de
+   * mediaan, de beste en de slechtste opbrengst, op dezelfde schaal als r.opbrengst (max − gemist), en verslagen =
+   * het aantal worpen waar de werkelijke sturing meer haalde. zaad bepaalt de worpen: hetzelfde zaad geeft dezelfde. */
+  var BE_DOBBEL = {1: 'laden', 2: 'volgen', 3: 'stil', 4: 'volgen', 5: 'volgen', 6: 'ontladen'};
+  var BE_DOBBEL_NAAM = {laden: 'laden op vol vermogen', ontladen: 'ontladen op vol vermogen', stil: 'accu stil, huis uit het net', volgen: 'niets sturen, de accu volgt het huis'};
+  function beOptDobbel(r, zaad, aantal) {
+    if (!r || !r.ok || !r.volledig || !r.verlies || !r.kwartieren.length) return null;
+    var K = r.kwartieren, T = K.length, e = r.verlies.e, rho = r.verlies.rho, idle = r.verlies.idle, U = r.kwh * (1 - r.min), per = r.kw / 4;
+    var c0 = Math.min(U, Math.max(0, r.start.kwh)), cEind = Math.min(U, Math.max(0, (r.eind.echt - r.min) * r.kwh)), gemPin = 0;
+    // De regels per kwartier, zoals het plan: één jaar, of in een venster over de jaarwisseling het jaar van het kwartier.
+    var eenJaar = !r.jaren || r.jaren.length < 2, regels = K.map(function (k) { gemPin += k.pin / T; return eenJaar || beJaarOp(k.t) === r.regels.jaar ? r.regels : r.regelsEind; });
+    zaad = beOvFinite(zaad) ? Math.floor(zaad) : Math.floor(K[0].t / 900000);
+    aantal = aantal > 0 ? Math.floor(aantal) : 1000;
+    // mulberry32: klein, snel en voor een dobbelsteen willekeurig genoeg.
+    var a = zaad >>> 0;
+    function kans() { a = (a + 0x6D2B79F5) >>> 0; var t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }
+    function worp(houd) {
+      var c = c0, kost = 0, perC = {}, corrEur = 0, lijst = houd ? [] : null;
+      for (var t = 0; t < T; t++) {
+        var oog = 1 + Math.floor(kans() * 6), wat = BE_DOBBEL[oog], basis = K[t].huis + idle, A = 0, B = 0;
+        if (wat === 'laden') A = Math.min(per, (U - c) / e);
+        else if (wat === 'ontladen') B = Math.min(per, c * rho * e);
+        else if (wat === 'volgen') { if (basis > 0) B = Math.min(basis, per, c * rho * e); else A = Math.min(-basis, per, (U - c) / e); }
+        if (!(A > 1e-9)) A = 0;
+        if (!(B > 1e-9)) B = 0;
+        // x = wat de accu in gaat, y = wat hij afgeeft (gelijkstroom); de inhoud daalt met y / rho (zoals stroom in beOptimaal).
+        var x = A * e, y = B / e, g = basis + A - B, imp = g > 0 ? g : 0, exp = g < 0 ? -g : 0, k = imp * K[t].pin - exp * K[t].pout, j = regels[t];
+        c = Math.min(U, Math.max(0, c + x - y / rho));
+        kost += k;
+        if (!j.oud && j.correctie) { var pc = perC[j.jaar] || (perC[j.jaar] = {r: j, laad: 0, ont: 0}); pc.laad += Math.min(imp, x); pc.ont += Math.min(exp, y); }
+        if (lijst) lijst.push({oog: oog, wat: wat, A: A, B: B, x: x, y: y, imp: imp, exp: exp, af: 0, via: null, kost: k, soc: r.min + c / r.kwh});
+      }
+      Object.keys(perC).forEach(function (jr) { var pc = perC[jr]; corrEur += beCorrectieVolume(pc.laad, pc.ont, pc.r.factor) * pc.r.ebBtw; });
+      var eindEur = (cEind - c) / e * gemPin, kosten = kost - corrEur + eindEur;
+      return {kosten: kosten, zonderEind: kost - corrEur, eindEur: eindEur, corrEur: corrEur, eind: r.min + c / r.kwh, opbrengst: r.max - (kosten - r.plan.kosten), lijst: lijst};
+    }
+    var toon = worp(true), alle = [toon.opbrengst], som = toon.opbrengst;
+    for (var n = 1; n < aantal; n++) { var w = worp(false).opbrengst; alle.push(w); som += w; }
+    alle.sort(function (p, q) { return p - q; });
+    var midden = alle.length >> 1;
+    return {zaad: zaad, aantal: aantal, toon: toon, lijst: toon.lijst, gem: som / aantal, mediaan: alle.length % 2 ? alle[midden] : (alle[midden - 1] + alle[midden]) / 2, beste: alle[alle.length - 1], slechtste: alle[0],
+      verslagen: alle.filter(function (v) { return v < r.opbrengst - 1e-9; }).length, gemPin: gemPin, eindEcht: r.eind.echt};
+  }
+  // De dobbelsteen-EMS op de pagina "Beste plan achteraf": dichtgeklapt onder de markten. d = {uit: beOptDobbel, open}.
+  function beOptDobbelHtml(r, d) {
+    var u = d && d.uit;
+    if (!u) return '';
+    function bedrag(v) { return v < -0.004 ? '− ' + beOvGeld(-v) : beOvGeld(Math.max(0, v)); }
+    function tegel(naam, waarde, uitleg) { return '<div><small>' + naam + '</small><b>' + waarde + '</b>' + (uitleg ? '<span>' + uitleg + '</span>' : '') + '</div>'; }
+    function pct(v) { return beOvGetal(v * 100, 0) + '%'; }
+    function vanMax(v) { return r.score === null ? '' : v < -0.004 ? 'duurder dan niets doen' : Math.max(0, Math.round(v / r.max * 100)) + '% van het maximum'; }
+    var n = beOvGetal(u.aantal, 0), ogen = {};
+    u.lijst.forEach(function (s) { ogen[s.wat] = (ogen[s.wat] || 0) + 1; });
+    var zin = u.verslagen === u.aantal ? 'De werkelijke sturing kwam uit op ' + bedrag(r.opbrengst) + ' en deed het daarmee beter dan alle ' + n + ' worpen.'
+      : u.verslagen === 0 ? 'De werkelijke sturing kwam uit op ' + bedrag(r.opbrengst) + '; alle ' + n + ' worpen deden het beter.'
+      : 'De werkelijke sturing kwam uit op ' + bedrag(r.opbrengst) + ' en deed het daarmee beter dan ' + beOvGetal(u.verslagen, 0) + ' van de ' + n + ' worpen (' + pct(u.verslagen / u.aantal) + ').';
+    return '<details id="za-opt-dobbel" style="margin-top:14px"' + (d.open ? ' open' : '') + '><summary>Dobbelsteen-EMS: had een dobbelsteen het beter gedaan?</summary>' +
+      '<p class="help">Dezelfde uren, maar elk kwartier beslist een dobbelsteen. <strong>1</strong> = ' + BE_DOBBEL_NAAM.laden + ' (' + beOvGetal(r.kw, 1) + ' kW), <strong>6</strong> = ' + BE_DOBBEL_NAAM.ontladen + ', <strong>3</strong> = ' + BE_DOBBEL_NAAM.stil +
+      ', <strong>2, 4 en 5</strong> = ' + BE_DOBBEL_NAAM.volgen + ' (zon opslaan, verbruik uit de accu). Zelfde verbruik, opwek, beginlading en verliesmodel als het beste plan; alles tegen de onbalansprijs, want een dobbelsteen koopt niet een dag vooruit in. ' +
+      'Het is een ondergrens naast het maximum: een sturing die nadenkt hoort hier ruim boven te zitten.</p>' +
+      '<div class="opt-kern">' + tegel('Deze worp', bedrag(u.toon.opbrengst), vanMax(u.toon.opbrengst)) + tegel('Gemiddeld over ' + n + ' worpen', bedrag(u.gem), vanMax(u.gem)) +
+      tegel('Beste worp', bedrag(u.beste), vanMax(u.beste)) + tegel('Slechtste worp', bedrag(u.slechtste), vanMax(u.slechtste)) + '</div>' +
+      '<p><strong>' + zin + '</strong> Het beste plan haalde ' + bedrag(r.max) + '.</p>' +
+      '<p><button type="button" data-opt-gooi>Gooi opnieuw</button></p>' +
+      beOptGrafiekHtml(r, u) +
+      '<p class="help">Deze worp: ' + ['laden', 'ontladen', 'stil', 'volgen'].map(function (w) { return (ogen[w] || 0) + ' keer ' + BE_DOBBEL_NAAM[w]; }).join(', ') + '. Vol is vol en leeg is leeg: gooit de dobbelsteen dan toch laden of ontladen, dan gebeurt er niets. ' +
+      'De worp eindigt op ' + pct(u.toon.eind) + ' lading, werkelijk was dat ' + pct(u.eindEcht) + '; het verschil is verrekend tegen de gemiddelde onbalansprijs voor afnemen van deze uren (€ ' + beOvGetal(u.gemPin, 3) + ' per kWh): ' +
+      (Math.abs(u.toon.eindEur) < 0.005 ? 'geen verschil' : bedrag(Math.abs(u.toon.eindEur)) + (u.toon.eindEur > 0 ? ' erbij' : ' eraf')) + ' bij de kosten. Opbrengst is hier hetzelfde als bovenaan: wat de uren goedkoper werden dan met een accu die niets doet.</p></details>';
+  }
+  // Drie grafieken over dezelfde tijdas, als SVG-tekst (geen DOM, los te testen):
+  // 1. wat de accu per kwartier deed, in twee banen met dezelfde schaal: het beste plan boven, de werkelijkheid eronder.
+  //    Omhoog is laden, omlaag is ontladen (kWh aan de wisselstroomkant); de kleur zegt wat er gebeurde (laden, ontladen
+  //    naar het net, leven uit de accu) en een arcering dat het via day-ahead ging. Zo is in één blik te zien wat er
+  //    werkelijk gebeurde en wat beter had gekund (gevraagd door de beheerder, 13-12-2026: de eerdere stroken en de lijn
+  //    over de staven lieten dat niet direct zien);
+  // 2. de all-in prijs per kWh (day-ahead, onbalans afnemen en terugleveren). Onbalanspieken ver buiten de
+  //    day-ahead-prijzen worden afgekapt;
+  // 3. de lading in procenten, plan en werkelijk.
+  // Elk SVG heeft data-opt-grafiek en een verticale lijn data-opt-kruis voor het aanwijzen; de pagina zet die.
+  // 7.9: met dob (beOptDobbel) alleen de eerste en de derde grafiek, met de dobbelsteen in plaats van het plan.
+  function beOptGrafiekHtml(r, dob) {
+    var K = r.kwartieren, T = K.length, W = 960, L = 66, R = 14, pw = W - L - R, b = pw / T, boven = dob ? 'dobbel' : 'plan';
+    if (dob) K = K.map(function (k, n) { return {t: k.t, echt: k.echt, dobbel: dob.lijst[n]}; });
+    function x(n) { return Math.round((L + pw * n / T) * 10) / 10; }
+    function g(v) { return Math.round(v * 10) / 10; }
+    function geld(v) { return (v < -1e-9 ? '− ' : '') + '€ ' + beOvGetal(Math.abs(v), 2); }
+    function tijdAs(top, h, labels) {
+      var s = '';
+      for (var n = 0; n <= T; n += 12) {
+        s += '<line class="opt-rooster" x1="' + x(n) + '" x2="' + x(n) + '" y1="' + top + '" y2="' + (top + h) + '"/>' +
+          (labels ? '<text class="opt-as" x="' + x(n) + '" y="' + (top + h + 14) + '" text-anchor="middle">' + (n < T ? beOvTijd.format(new Date(K[n].t)) : r.venster ? beOvTijd.format(new Date(r.venster.tot)) : '24:00') + '</text>' : '');
+      }
+      return s;
+    }
+    function svg(naam, hoogte, inhoud, top, h) {
+      return '<svg class="opt-grafiek" data-opt-grafiek data-opt-links="' + L + '" data-opt-rechts="' + R + '" viewBox="0 0 ' + W + ' ' + hoogte + '" role="img" aria-label="' + naam + '">' + inhoud +
+        '<line class="opt-kruis" data-opt-kruis x1="0" x2="0" y1="' + top + '" y2="' + (top + h) + '" visibility="hidden"/></svg>';
+    }
+    function legenda(items) {
+      return '<div class="opt-legenda">' + items.map(function (i) { return '<span><i class="' + i[0] + '"></i>' + i[1] + '</span>'; }).join('') + '</div>';
+    }
+    function lijn(punten) { return punten.map(function (p, i) { return (i ? 'L' : 'M') + g(p[0]) + ' ' + g(p[1]); }).join(''); }
+    // Een trapjeslijn; een kwartier zonder waarde (null) onderbreekt de lijn.
+    function trap(waarden, y) {
+      var d = '', open = false;
+      waarden.forEach(function (v, n) {
+        if (v === null) { open = false; return; }
+        d += (open ? 'L' + x(n) + ' ' + g(y(v)) : 'M' + x(n) + ' ' + g(y(v))) + 'L' + x(n + 1) + ' ' + g(y(v));
+        open = true;
+      });
+      return d;
+    }
+    var html = '';
+    // 1. Wat de accu deed: plan en werkelijk onder elkaar, zelfde schaal.
+    var net = function (s) { return s.A - s.B; }, m = 0.5, hb = 96, tussen = 18, t1 = 6;
+    K.forEach(function (k) { m = Math.max(m, Math.abs(net(k[boven])), Math.abs(net(k.echt))); });
+    m = Math.ceil(m * 2) / 2;
+    function baan(top, naam, kant) {
+      var y = function (v) { return top + (m - v) / (2 * m) * hb; }, s = tijdAs(top, hb, false);
+      [m, 0, -m].forEach(function (v) { s += '<line class="opt-rooster' + (v ? '' : ' opt-nul') + '" x1="' + L + '" x2="' + (W - R) + '" y1="' + g(y(v)) + '" y2="' + g(y(v)) + '"/><text class="opt-as" x="' + (L - 6) + '" y="' + g(y(v) + 4) + '" text-anchor="end">' + beOvGetal(v, 1) + ' kWh</text>'; });
+      K.forEach(function (k, n) {
+        var st = k[kant], v = net(st);
+        if (Math.abs(v) < 0.005) return;
+        var groep = v > 0 ? 'laden' : st.exp > 0.01 ? 'ontladen' : 'accu';
+        var bx = g(x(n) + 0.6), by = g(Math.min(y(v), y(0))), bw = g(Math.max(1, b - 1.2)), bh = g(Math.max(0.6, Math.abs(y(v) - y(0))));
+        s += '<rect class="opt-g-' + groep + '" x="' + bx + '" y="' + by + '" width="' + bw + '" height="' + bh + '" rx="1.5"/>' +
+          (st.via === 'da' && groep !== 'accu' ? '<rect class="opt-arcering" x="' + bx + '" y="' + by + '" width="' + bw + '" height="' + bh + '" rx="1.5"/>' : '');
+      });
+      return s + '<text class="opt-baan" x="' + (L + 6) + '" y="' + (top + 13) + '">' + naam + '</text>';
+    }
+    if (dob) {
+      var sd = baan(t1, 'Dobbelsteen', 'dobbel') + baan(t1 + hb + tussen, 'Werkelijk', 'echt') + tijdAs(t1 + hb + tussen, hb, true).replace(/<line[^>]*\/>/g, '');
+      var td = 8, hd = 110, yd = function (w) { return td + (1 - w) * hd; }, sl = tijdAs(td, hd, true);
+      [0, 0.5, 1].forEach(function (w) { sl += '<line class="opt-rooster' + (w ? '' : ' opt-nul') + '" x1="' + L + '" x2="' + (W - R) + '" y1="' + g(yd(w)) + '" y2="' + g(yd(w)) + '"/><text class="opt-as" x="' + (L - 6) + '" y="' + g(yd(w) + 4) + '" text-anchor="end">' + w * 100 + '%</text>'; });
+      ['echt', 'dobbel'].forEach(function (kant) {
+        sl += '<path class="opt-lijn opt-' + kant + '" d="' + lijn([[x(0), yd(r.start.soc)]].concat(K.map(function (k, n) { return [x(n + 1), yd(k[kant].soc)]; }))) + '"/>';
+      });
+      return '<div class="opt-grafieken">' + legenda(['laden', 'ontladen', 'accu'].map(function (gr) { return ['opt-g-' + gr, BE_OPT_GROEP_NAAM[gr]]; })) +
+        svg('Per kwartier wat de accu laadde of ontlaadde: boven de dobbelsteen, onder de werkelijkheid', t1 + 2 * hb + tussen + 20, sd, t1, 2 * hb + tussen) +
+        legenda([['opt-sw-dobbel', 'Lading dobbelsteen'], ['opt-sw-echt', 'Lading werkelijk']]) + svg('Lading van de accu: dobbelsteen en werkelijk', td + hd + 20, sl, td, hd) + '</div>';
+    }
+    var s1 = '<defs><pattern id="opt-arc" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line class="opt-arc-lijn" x1="1" y1="0" x2="1" y2="4"/></pattern></defs>' +
+      baan(t1, 'Beste plan', 'plan') + baan(t1 + hb + tussen, 'Werkelijk', 'echt') + tijdAs(t1 + hb + tussen, hb, true).replace(/<line[^>]*\/>/g, '');
+    html += '<h3 class="opt-titel">Wat deed de accu per kwartier? Omhoog is laden, omlaag is ontladen</h3>' +
+      legenda(['laden', 'ontladen', 'accu'].map(function (gr) { return ['opt-g-' + gr, BE_OPT_GROEP_NAAM[gr]]; }).concat(r.markten ? [['opt-sw-arc', 'Gearceerd: via day-ahead']] : [])) +
+      svg('Per kwartier wat de accu laadde of ontlaadde: boven het beste plan, onder de werkelijkheid', t1 + 2 * hb + tussen + 20, s1, t1, 2 * hb + tussen);
+    // 2. Prijzen.
+    var t2 = 6, da = K.map(function (k) { return k.pda; }), reeksen = r.markten ? [da, K.map(function (k) { return k.poi; }), K.map(function (k) { return k.poe; })] : [K.map(function (k) { return k.pin; }), K.map(function (k) { return k.pout; })];
+    var alle = [].concat.apply([], reeksen).filter(function (v) { return v !== null; }), basis = reeksen[0], ruim = Math.max(0.1, Math.max.apply(null, basis) - Math.min.apply(null, basis));
+    var hoogst = Math.max.apply(null, alle), laagst = Math.min.apply(null, alle);
+    // De day-ahead-prijzen blijven leesbaar: de schaal loopt tot hooguit twee keer hun spreiding erbuiten.
+    var hi = Math.min(hoogst, Math.max.apply(null, basis) + 2 * ruim), lo = Math.min(0, Math.max(laagst, Math.min.apply(null, basis) - 2 * ruim));
+    var stap = hi - lo > 1.2 ? 0.5 : hi - lo > 0.6 ? 0.2 : hi - lo > 0.25 ? 0.1 : 0.05;
+    lo = Math.floor(lo / stap + 1e-9) * stap; hi = Math.ceil(hi / stap - 1e-9) * stap; if (hi <= lo) hi = lo + stap;
+    var afgekapt = hoogst > hi + 1e-9 || laagst < lo - 1e-9;
+    var h2 = 150, y2 = function (v) { return t2 + (hi - Math.max(lo, Math.min(hi, v))) / (hi - lo) * h2; }, s2 = tijdAs(t2, h2, true);
+    for (var v = lo; v <= hi + 1e-9; v += stap) s2 += '<line class="opt-rooster' + (Math.abs(v) < 1e-9 ? ' opt-nul' : '') + '" x1="' + L + '" x2="' + (W - R) + '" y1="' + g(y2(v)) + '" y2="' + g(y2(v)) + '"/><text class="opt-as" x="' + (L - 6) + '" y="' + g(y2(v) + 4) + '" text-anchor="end">' + geld(v) + '</text>';
+    if (r.markten) s2 += '<path class="opt-lijn opt-poe" d="' + trap(reeksen[2], y2) + '"/><path class="opt-lijn opt-poi" d="' + trap(reeksen[1], y2) + '"/><path class="opt-lijn opt-pda" d="' + trap(da, y2) + '"/>';
+    else s2 += '<path class="opt-lijn opt-pout" d="' + trap(reeksen[1], y2) + '"/><path class="opt-lijn opt-pda" d="' + trap(reeksen[0], y2) + '"/>';
+    html += '<h3 class="opt-titel">Prijs per kWh (all-in)</h3>' +
+      legenda(r.markten ? [['opt-sw-pda', 'Day-ahead'], ['opt-sw-poi', 'Onbalans afnemen'], ['opt-sw-poe', 'Onbalans terugleveren']] : [['opt-sw-pda', 'Afnemen'], ['opt-sw-pout', 'Terugleveren']]) +
+      svg('De prijs per kWh over de dag', t2 + h2 + 20, s2, t2, h2) +
+      (afgekapt ? '<p class="opt-klein">Prijzen buiten de schaal zijn afgekapt (hoogste ' + geld(hoogst) + ', laagste ' + geld(laagst) + '); wijs het kwartier aan voor de prijs.</p>' : '');
+    // 3. Lading.
+    var t3 = 8, h3 = 130, y3 = function (w) { return t3 + (1 - w) * h3; }, s3 = tijdAs(t3, h3, true);
+    [0, 0.25, 0.5, 0.75, 1].forEach(function (w) { s3 += '<line class="opt-rooster' + (w ? '' : ' opt-nul') + '" x1="' + L + '" x2="' + (W - R) + '" y1="' + g(y3(w)) + '" y2="' + g(y3(w)) + '"/><text class="opt-as" x="' + (L - 6) + '" y="' + g(y3(w) + 4) + '" text-anchor="end">' + w * 100 + '%</text>'; });
+    // 7.9: de lijn "Laagste lading" is weg uit deze grafiek (verzoek van de beheerder, 21-12-2026); de instelling zelf
+    // staat bij de uitgangspunten onderaan.
+    ['echt', 'plan'].forEach(function (kant) {
+      var punten = [[x(0), y3(r.start.soc)]].concat(K.map(function (k, n) { return [x(n + 1), y3(k[kant].soc)]; }));
+      s3 += '<path class="opt-lijn opt-' + kant + '" d="' + lijn(punten) + '"/>';
+    });
+    html += '<h3 class="opt-titel">Lading van de accu, in procenten van ' + beOvGetal(r.kwh, 1) + ' kWh</h3>' +
+      legenda([['opt-sw-plan', 'Beste plan'], ['opt-sw-echt', 'Werkelijk']]) + svg('Lading van de accu over de dag, plan en werkelijk', t3 + h3 + 20, s3, t3, h3);
+    return '<div class="opt-grafieken">' + html + '<p class="opt-info" data-opt-info aria-live="polite">Wijs een moment in een grafiek aan voor de details van dat kwartier.</p></div>';
+  }
+  // Capaciteit: de eigen instelling, anders die van de Coulombtelling op Actueel (be-own-soc-settings), anders Balans'
+  // opgave. Vermogen: de eigen instelling, anders Balans' opgave, anders het hoogste van die dag.
+  function beOptCoulomb(id) {
+    try { var c = JSON.parse(localStorage.getItem('be-own-soc-settings:' + id) || '{}'), r = window.BECapacity && window.BECapacity.resolve(c); return r ? r.capacity : null; } catch (_) { return null; }
+  }
+  // Balans' eigen opgave van de accu: forecast_api geeft battery_capacity_kwh (gelijk aan "Opslag" bij Account →
+  // Omvormer en opslag, gezien 11-12-2026) en battery_power_kw. Bewaard per installatie in BE_ACCU_BALANS_KEY, een week
+  // geldig; zonder bewaarde waarde één keer per paginalading opgehaald, na een mislukt verzoek
+  // hooguit eens per vijf minuten opnieuw. klaar() volgt als er voor het eerst een waarde is.
+  var beOptBalansGevraagd = {};
+  function beOptBalansAccu(id, klaar) {
+    var o = null;
+    if (!id) return null;
+    try { o = JSON.parse(localStorage.getItem(BE_ACCU_BALANS_KEY + ':' + id) || 'null'); } catch (_) { o = null; }
+    var geldig = !!o && beOvFinite(o.kwh) && o.kwh > 0 && beOvFinite(o.op);
+    if ((!geldig || Date.now() - o.op > 7 * 86400000) && !(Date.now() < beOptBalansGevraagd[id])) {
+      beOptBalansGevraagd[id] = Date.now() + 300000;
+      beNativeFetch('/customer/' + encodeURIComponent(id) + '/forecast_api/', {credentials: 'same-origin', cache: 'no-store'}).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+        if (j) beOptBalansGevraagd[id] = Infinity;
+        var kwh = j && j.battery_capacity_kwh, kw = j && j.battery_power_kw;
+        if (!(beOvFinite(kwh) && kwh > 0)) return;
+        try { localStorage.setItem(BE_ACCU_BALANS_KEY + ':' + id, JSON.stringify({kwh: kwh, kw: beOvFinite(kw) && kw > 0 ? kw : null, op: Date.now()})); } catch (_) {}
+        if (!geldig && klaar) klaar();
+      }).catch(function () {});
+    }
+    return geldig ? o : null;
+  }
+  // Het plan voor dag: d = de kwartierdata (beOvKwartierDag), markt = wat Balans per markt afrekende (beOptMarkt, of
+  // niets), prijs = de day-ahead-prijzen van die dag, onbalans = de onbalanscache. De rekenwijze is die van de
+  // instellingen; zonder verbruikswaarden (d.l) netmeter − accu per uur, zoals de vergelijking in Financieel dan doet.
+  // soc0 (7.9) = de gemeten lading om middernacht als fractie, of niets: dan leidt beOptimaal hem af uit het verloop.
+  function beOptDag(dag, d, markt, prijs, onbalans, st, id, klaar, soc0) {
+    var c = st.compare || {}, meting = beOvMethode(c);
+    if (meting !== 'net' && !(d && d.l)) meting = 'net';
+    var model = beOvVerliesModel(c), net = beOvKwartierNet(d, model, meting);
+    if (!net || !beOvKwartierVol(d)) return {ok: false, reden: 'data'};
+    if (!beOptMarktGeldig(markt, d.t, d.s.length)) markt = null;
+    var prijzen = beOptPrijzen(d, markt, prijs, onbalans);
+    if (!prijzen) return {ok: false, reden: 'prijs'};
+    // Bij 'net' is de uitwisseling per uur: gelijk over de vier kwartieren.
+    var huis = net.length === d.s.length ? net : [].concat.apply([], net.map(function (v) { return [v / 4, v / 4, v / 4, v / 4]; }));
+    if (huis.length !== d.s.length) return {ok: false, reden: 'data'};
+    var accu = beOptAccu(c, id, klaar);
+    var r = beOptimaal(d, huis, meting === 'net' ? null : d.s.map(function (w) { return w * model.pv / 1000; }), prijzen,
+      Object.assign(accu, {jaar: dag.slice(0, 4), model: model, soc0: beOvFinite(soc0) && soc0 >= 0 && soc0 <= 1 ? soc0 : null, markt: markt}));
+    if (r.ok) r.meting = meting;
+    return r;
+  }
+  // De accu voor het plan: capaciteit uit de instelling, anders de Coulombtelling, anders Balans' opgave; vermogen uit
+  // de instelling, anders Balans' opgave, anders het hoogste van de periode (beOptimaal).
+  function beOptAccu(c, id, klaar) {
+    var coulomb = c.accuKwh > 0 ? null : beOptCoulomb(id), balans = (c.accuKwh > 0 || coulomb > 0) && c.accuKw > 0 ? null : beOptBalansAccu(id, klaar);
+    var kw = c.accuKw > 0 ? c.accuKw : balans && balans.kw > 0 ? balans.kw : null;
+    return {kwh: c.accuKwh > 0 ? c.accuKwh : coulomb > 0 ? coulomb : balans ? balans.kwh : null, kwhBron: c.accuKwh > 0 ? 'instelling' : coulomb > 0 ? 'coulomb' : balans ? 'balans' : null,
+      kw: kw, kwBron: c.accuKw > 0 ? 'instelling' : kw ? 'balans' : 'dag', min: (beOvFinite(c.accuMin) ? c.accuMin : 5) / 100};
+  }
+  /* 7.9: het beste plan achteraf over een venster van hele kwartieren dat niet om middernacht begint: de afgelopen
+   * 24 uur (verzoek van de beheerder, 21-12-2026: een tegel "gemiste handel" naast Handelswinst en Verliezen).
+   * Balans verwerkt een dag pas een dag later (results-v2 gaf op 21-12-2026 om 13 uur voor gisteren nog HTTP 400,
+   * period_not_available); daarom hier uit de ruwe metingen van current-history, zoals beOvVandaag.
+   * metingen = rijen {t, s, po, bo, l, p, g}; vanaf en tot = hele kwartieren; o = {st (instellingen), id, klaar,
+   * da(ms) = kale day-ahead-prijs van het kwartier of null, onbalans = de onbalanscache, rijen = de kwartierprijzen
+   * van Actueel (actueelPrijsRij) of niets}.
+   * - Het huis zonder accu, de opwek en de vier reeksen van netmeter en accu komen per kwartier uit beOvVandaag
+   *   (rekenwijze uit de instellingen; zonder verbruiksmeting 'net'). Elk kwartier moet er zijn en samen minstens 97%
+   *   van de tijd dekken, anders reden 'data'.
+   * - De lading aan het begin is de gemeten lading (s, in procenten) van de meting die het dichtst bij het begin ligt,
+   *   hooguit vijf minuten ervandaan; het plan eindigt waar de accu werkelijk eindigde.
+   * - De werkelijke uren tellen tegen de prijzen die Actueel per kwartier toont (beOptVensterMarkt), aFRR inbegrepen.
+   * - Elk kwartier rekent met de regels van zijn eigen jaar (o.jaarOp in beOptimaal): in een venster over de
+   *   jaarwisseling de uren van 2026 met saldering, die van 2027 zonder, met de correctie thuisbatterij over de
+   *   kwartieren van 2027. */
+  function beOptVenster(metingen, vanaf, tot, o) {
+    var K = 900000, T = Math.round((tot - vanaf) / K), st = o.st, c = st.compare || {};
+    if (!(T > 0) || vanaf % K || tot % K) return {ok: false, reden: 'data'};
+    function probeer(inst) {
+      var za = beOvVandaag(metingen, vanaf, tot, inst, null), ruw = za.ruw;
+      // voorraad null = meer dan vijf minuten zonder accuvermogen (kan bij 'omvormer'): dan kloppen net en accu niet.
+      if (!ruw || za.voorraad === null || !(za.dekking >= 0.97 * (tot - vanaf))) return null;
+      for (var n = 0; n < T; n++) if (!ruw.huis[vanaf + n * K] || !ruw.net[vanaf + n * K]) return null;
+      return za;
+    }
+    var za = probeer(st), meting = beOvMethode(c);
+    if (!za && meting !== 'net') { meting = 'net'; za = probeer(Object.assign({}, st, {compare: Object.assign({}, c, {meting: 'net'})})); }
+    if (!za) return {ok: false, reden: 'data'};
+    var huis = [], pv = [], d = {t: vanaf, gi: [], ge: [], bc: [], bd: []}, da = [], oi = [], oe = [], n, zonBekend = true;
+    function goed(v) { return beOvFinite(v) && Math.abs(v) <= BE_OPT_PRIJSGRENS; }
+    for (n = 0; n < T; n++) {
+      var slot = vanaf + n * K, h = za.ruw.huis[slot], net = za.ruw.net[slot], cache = o.onbalans && o.onbalans[slot], p = o.da ? o.da(slot) : null;
+      if (!beOvFinite(p)) return {ok: false, reden: 'prijs'};
+      huis.push(h.imp - h.exp); pv.push(h.pv); if (h.pvMis) zonBekend = false;
+      ['gi', 'ge', 'bc', 'bd'].forEach(function (v) { d[v].push(Math.round(net[v] * 1000)); });
+      da.push(p);
+      oi.push(cache && cache.klaar && goed(cache.ki) ? cache.ki : null);
+      oe.push(cache && cache.klaar && goed(cache.ke) ? cache.ke : null);
+    }
+    // De gemeten lading aan het begin.
+    var soc0 = null, afstand = 300001;
+    (metingen || []).forEach(function (r) {
+      if (!r || !beOvFinite(r.t) || !beOvFinite(r.s) || r.s < 0 || r.s > 100) return;
+      var a = Math.abs(r.t - vanaf);
+      if (a < afstand) { afstand = a; soc0 = r.s / 100; }
+    });
+    var model = beOvVerliesModel(c), markt = beOptVensterMarkt(o.rijen, vanaf, d.gi, d.ge);
+    var r = beOptimaal(d, huis, meting === 'net' || !zonBekend ? null : pv, {da: da, oi: oi, oe: oe},
+      Object.assign(beOptAccu(c, o.id, o.klaar), {jaar: beJaarOp(vanaf), jaarOp: beJaarOp, model: model, soc0: soc0, markt: markt}));
+    if (r.ok) { r.meting = meting; r.venster = {vanaf: vanaf, tot: tot}; }
+    return r;
+  }
+  // 7.9: is de uitkomst van beOptVenster af? Heel = van elk kwartier zijn de onbalansprijs en de prijs die Actueel toonde
+  // bekend. Wacht = het plan is er, maar voor meer dan een tiende van de uitgewisselde stroom ontbreekt de prijs die
+  // Actueel toonde. Dat is zo vlak na het laden, als de kwartierprijzen nog binnenkomen: de werkelijke uren tellen dan
+  // tegen de prijzen van het plan. Gezien op 22-12-2026: de pagina zei zo € 13,03 en de tegel over dezelfde uren € 12,41,
+  // en omdat er al een paar prijsrijen waren, gold dat als eindstand.
+  function beOptVensterHeel(r) { return !!(r && r.ok && r.volledig && r.markt && r.marktVolledig !== false); }
+  function beOptVensterWacht(r) {
+    if (!r || !r.ok || !r.volledig) return false;
+    if (!r.markt) return true;
+    return r.onbekendKwh > 0.1 * Math.max(0.1, r.kwartieren.reduce(function (som, k) { return som + k.echt.imp + k.echt.exp; }, 0));
+  }
+  // Tot waar het venster van de afgelopen 24 uur loopt: het laatste hele kwartier waarvan de onbalansprijs bekend is.
+  // Die prijs is er pas een paar minuten na het kwartier; tot versie 23 viel de pagina daardoor elk kwartier even terug
+  // op "niet te berekenen" en de tegel vlak na het openen op "—" (review 22-12-2026). Hooguit twee kwartier terug:
+  // ontbreken er meer, dan is het geen vertraging en moet de melding over de ontbrekende prijzen in beeld komen.
+  function beOptVensterEind(nu, onbalans) {
+    var K = 900000, tot = Math.floor(nu / K) * K;
+    function bekend(t) { var c = onbalans && onbalans[t]; return !!c && !!c.klaar && [c.ki, c.ke].every(function (v) { return beOvFinite(v) && Math.abs(v) <= BE_OPT_PRIJSGRENS; }); }
+    for (var n = 0; n <= 2; n++) if (bekend(tot - (n + 1) * K)) return tot - n * K;
+    return tot;
+  }
+  // Staan er genoeg kwartierprijzen in rijen (actueelPrijsRij) voor het venster [vanaf, tot]? Hooguit een halfuur mag missen.
+  function beOptRijenGenoeg(rijen, vanaf, tot) {
+    var gezien = {}, n = 0;
+    (rijen || []).forEach(function (r) { if (r && r.start >= vanaf && r.end <= tot && r.end - r.start === 900000 && !r.carried && !gezien[r.start]) { gezien[r.start] = true; n++; } });
+    return n >= Math.round((tot - vanaf) / 900000) - 2;
+  }
+  // De kale day-ahead-prijs van het kwartier dat op ms begint: uit de prijshistorie van die dag (alle = beOvPrijsLees),
+  // anders uit de EPEX-kaart (markt = BEDayAhead.prijzen()), anders null.
+  function beOptDaPrijs(alle, markt) {
+    return function (ms) {
+      var dag = alle && alle[beOvDatum.format(new Date(ms))], plek = dag && Array.isArray(dag.p) ? (ms - dag.t) / 900000 : -1;
+      return Number.isInteger(plek) && plek >= 0 && beOvFinite(dag.p[plek]) ? dag.p[plek] / 1e5 : markt && beOvFinite(markt[ms]) ? markt[ms] : null;
+    };
+  }
+  // Wat er in het venster per kwartier op welke markt is afgerekend, in de vorm van beOptMarkt, uit de kwartierprijzen
+  // van Actueel (actueelPrijsRij: marktImport, marktExport, ki, ke kaal, splitImport voor een ingepland kwartier) en de
+  // gemeten afname gi en teruglevering ge (Wh). Een ingepland kwartier: de afname tot het plan op day-ahead tegen de
+  // dynamische prijs, de rest tegen de prijs erboven (aFRR of onbalans), zoals actueelProjectieBereken. Zonder rijen
+  // niets: dan telt beOptimaal de werkelijke uren tegen de prijzen van het plan. volledig = false als een kwartier
+  // met uitwisseling geen rij heeft.
+  function beOptVensterMarkt(rijen, vanaf, gi, ge) {
+    if (!Array.isArray(rijen) || !rijen.length) return null;
+    var K = 900000, T = gi.length, index = {}, namen = ['da', 'oi', 'ai', 'oe', 'ae'], uit = {t: vanaf, volledig: true}, gevonden = 0;
+    rijen.forEach(function (r) { if (r && beOvFinite(r.start) && r.end - r.start === K && !r.carried) index[r.start] = r; });
+    namen.forEach(function (v) { uit[v] = []; uit[v + 'p'] = []; });
+    function prijs(v) { return beOvFinite(v) && Math.abs(v) <= BE_OPT_PRIJSGRENS ? Math.round(v * 1e5) : null; }
+    for (var n = 0; n < T; n++) {
+      var r = index[vanaf + n * K], q = {da: 0, oi: 0, ai: 0, oe: 0, ae: 0}, pr = {da: null, oi: null, ai: null, oe: null, ae: null};
+      if (!r) { if (gi[n] > 2 || ge[n] > 2) uit.volledig = false; }
+      else {
+        gevonden++;
+        var sp = r.splitImport, gepland = r.dayAheadState === 'planned';
+        if (sp && beOvFinite(sp.planW) && sp.planW > 0) {
+          var plan = Math.min(gi[n], Math.round(sp.planW / 4)), boven = sp.soort === 'afrr' ? 'ai' : 'oi';
+          q.da = plan; pr.da = prijs(sp.dyn); q[boven] = gi[n] - plan; pr[boven] = prijs(sp.boven);
+        } else {
+          var kant = gepland ? 'da' : r.marktImport === 'aFRR' ? 'ai' : 'oi';
+          q[kant] = gi[n]; pr[kant] = prijs(r.ki);
+        }
+        var uitKant = r.marktExport === 'aFRR' ? 'ae' : 'oe';
+        q[uitKant] = ge[n]; pr[uitKant] = prijs(r.ke);
+      }
+      namen.forEach(function (v) { if (q[v] > 2 && pr[v] === null) uit.volledig = false; uit[v].push(q[v]); uit[v + 'p'].push(pr[v]); });
+    }
+    return gevonden ? uit : null;
   }
   // Tarieven en verliezen: het instelvenster. Invoer als tekst, met komma of punt.
   function beOvInvoerGetal(tekst) {
@@ -15233,6 +16816,9 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     if (c.tariefJaar !== 'kaal' && jaren.indexOf(c.tariefJaar) < 0) basis.unshift([c.tariefJaar, 'Inclusief energiebelasting ' + c.tariefJaar + ' en btw (jaartarief ontbreekt)']);
     return '<form id="za-form" novalidate><div class="za-kop"><h2 id="za-dialoog-kop">Tarieven en verliezen</h2><p class="help" style="margin-top:4px">Voor de vergelijking “Met of zonder accu” en de dagstand op Actueel; beide zijn nog bèta. Getallen met komma of punt.</p></div><div class="za-inhoud">' +
       '<fieldset class="za-groep"><legend>Vast contract zonder accu</legend><div class="grid settings-grid">' +
+        // 7.9: de ACM-mediaan bij de start van het contractjaar, of een eigen tarief.
+        keuze('za-vastbron', 'Welk tarief', [['acm', 'Mediaan 1 jaar vast bij de start van mijn contractjaar (ACM)'], ['acm2', 'Mediaan 2 jaar of langer vast bij de start van mijn contract (ACM)'], ['eigen', 'Mijn eigen tarief']], beOvVastAcmBron(c) ? c.vastBron : 'eigen',
+          'De mediaan van het aanbod aan nieuwe vaste contracten op de eerste van de maand waarin je contract begint: wat je toen had kunnen afsluiten. Bij 1 jaar verleng je elk jaar, bij 2 jaar om de twee jaar. De startdatum van je contract stel je in bij Voorschotten en contract.') +
         veld('za-tarief', 'Stroomtarief (€ per kWh)', beOvInvoerTekst(c.tarief)) +
         keuze('za-tariefjaar', 'Dit tarief is', basis, c.tariefJaar, 'Een aanbod noemt het tarief meestal inclusief de energiebelasting van het leveringsjaar.') +
         veld('za-day', 'Vaste leveringskosten (€ per maand)', beOvInvoerTekst(c.day * 365 / 12), 'Incl. btw, zonder netbeheer.') + '</div><p class="help" id="za-tariefregel"></p>' +
@@ -15258,8 +16844,17 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
         '<p class="help" id="za-wijze"></p></fieldset>' +
       '<fieldset class="za-groep"><legend>Verliesmodel van omvormer en accu</legend><div class="grid settings-grid">' +
         veld('za-idle', 'Stilstandsverbruik van de omvormer (W)', beOvInvoerTekst(c.idleW), 'Wat de omvormer continu verbruikt, ook als er niets gebeurt.') +
-        veld('za-rte', 'Rendement laden en ontladen samen (%)', beOvInvoerTekst(c.rte), 'Van wisselstroom via de accu terug naar wisselstroom, zonder het stilstandsverbruik. 100% min dit rendement is ook het omvormerverlies in Resultaten en bij Resultaat vandaag.') + '</div>' +
+        veld('za-rte', 'Rendement laden en ontladen samen (%)', beOvInvoerTekst(c.rte), 'Van wisselstroom via de accu terug naar wisselstroom, zonder het stilstandsverbruik. 100% min dit rendement is ook het omvormerverlies in Resultaten; de tegel Verliezen en Resultaat vandaag verdelen het over laden en ontladen en tellen het stilstandsverbruik erbij.') + '</div>' +
         '<p class="help" id="za-controle"></p></fieldset>' +
+      // 7.9: correctie thuisbatterij vanaf 2027 en de accu voor het beste plan achteraf.
+      '<fieldset class="za-groep"><legend>Vanaf 2027: correctie thuisbatterij</legend><label style="display:flex;gap:8px;align-items:center"><input id="za-corr" type="checkbox"' + (c.ebCorrectie === false ? '' : ' checked') +
+        '>Mijn leverancier corrigeert de dubbele energiebelasting bij mijn thuisbatterij</label><div class="grid settings-grid">' +
+        veld('za-corrfactor', 'Verliescorrectiefactor', beOvInvoerTekst(c.corrFactor), 'Hoeveel stroom uit het net per kWh ontladen naar het net buiten de energiebelasting blijft. De overheid stelt die jaarlijks vast; 1,10 is de voorbeeldwaarde uit de TNO-memo.') + '</div>' +
+        '<p class="help">Vanaf 1 januari 2027 stopt de saldering: teruglevering zonder energiebelasting en zonder btw. De leverancier mag de energiebelasting laten vallen op stroom uit het net die via de accu weer wordt teruggeleverd: per kalendermaand het kleinste van factor × wat per kwartier naar het net werd ontladen en wat per kwartier uit het net werd geladen (methode die TNO op 7-12-2026 beoordeelde).</p></fieldset>' +
+      '<fieldset class="za-groep"><legend>Accu voor het beste plan achteraf</legend><div class="grid settings-grid">' +
+        veld('za-accukwh', 'Capaciteit (kWh)', beOvInvoerTekst(c.accuKwh), 'Leeg = de capaciteit van de Coulombtelling op Actueel, anders de opgave van Balans (Account → Omvormer en opslag).') +
+        veld('za-accukw', 'Maximaal laad- en ontlaadvermogen (kW)', beOvInvoerTekst(c.accuKw), 'Leeg = het vermogen dat Balans opgeeft, anders het hoogste dat je accu die dag haalde.') +
+        veld('za-accumin', 'Laagste lading (%)', beOvInvoerTekst(c.accuMin), 'Verder gaat de accu niet leeg.') + '</div></fieldset>' +
       '<fieldset class="za-groep"><legend>Startpagina</legend><label style="display:flex;gap:8px;align-items:center"><input id="za-vandaag" type="checkbox"' + (c.vandaag === false ? '' : ' checked') + '>Dagstand met en zonder accu tonen bij “Resultaat vandaag”</label></fieldset>' +
       '</div><div class="za-voet"><p class="help" id="za-voorbeeld" style="margin:0 0 8px" role="status"></p><div class="actions"><button class="primary" type="submit">Opslaan</button><button type="button" id="za-annuleer">Annuleren</button>' +
       '<button type="button" id="za-standaard">Standaardwaarden</button></div></div></form>';
@@ -15267,8 +16862,8 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   // De ingevulde waarden naar instellingen. waarden = {veld-id: tekst}, plus feed en feedCost per jaar en vandaag
   // (aan/uit). Geeft {compare, fouten}: fouten per veld-id; compare alleen als er geen fouten zijn.
   function beOvDialoogLees(waarden) {
-    var fouten = {}, o = {versie: 2, meting: waarden['za-meting'], verlies: waarden['za-verlies'], tariefJaar: waarden['za-tariefjaar'], dynFeeTerug: waarden['za-dynterug'],
-      dynUur: waarden['za-dynuur'] === 'uur', vandaag: waarden.vandaag !== false, feed: {}, feedCost: {}};
+    var fouten = {}, o = {versie: 2, vastBron: waarden['za-vastbron'], meting: waarden['za-meting'], verlies: waarden['za-verlies'], tariefJaar: waarden['za-tariefjaar'], dynFeeTerug: waarden['za-dynterug'],
+      dynUur: waarden['za-dynuur'] === 'uur', vandaag: waarden.vandaag !== false, ebCorrectie: waarden.corr !== false, feed: {}, feedCost: {}};
     // perMaand: een bedrag per maand wordt bewaard per dag (× 12 / 365).
     function getal(id, veld, min, max, tekst, perMaand) {
       var v = beOvInvoerGetal(waarden[id]);
@@ -15277,12 +16872,23 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
     getal('za-tarief', 'tarief', 0, 2, 'Vul een tarief tussen 0 en 2 euro per kWh in.');
     var ebIn = waarden.rates && o.tariefJaar !== 'kaal' ? waarden.rates[o.tariefJaar] : undefined;
     if (!fouten['za-tarief'] && beOvFinite(ebIn) && o.tarief < ebIn * BTW) fouten['za-tarief'] = 'Dit tarief is lager dan de energiebelasting van ' + o.tariefJaar + ' (€ ' + beOvGetal(ebIn * BTW, 4) + ' incl. btw). Kies “Kaal” als er geen energiebelasting in zit.';
+    // 7.9: met de ACM-mediaan doet het eigen tarief niet mee; het blijft bewaard als het klopt, anders geldt de standaard.
+    if (beOvVastAcmBron(o) && fouten['za-tarief']) { delete fouten['za-tarief']; delete o.tarief; }
     getal('za-day', 'day', 0, 100, 'Vul een bedrag per maand in.', true);
     getal('za-dynfee', 'dynFee', 0, 1, 'Vul een opslag tussen 0 en 1 euro per kWh in.');
     getal('za-dynday', 'dynDay', 0, 100, 'Vul een bedrag per maand in.', true);
     getal('za-pv', 'pvEff', 50, 100, 'Vul een rendement tussen 50 en 100% in.');
     getal('za-idle', 'idleW', 0, 5000, 'Vul een vermogen tussen 0 en 5000 W in.');
     getal('za-rte', 'rte', 1, 100, 'Vul een rendement tussen 1 en 100% in.');
+    // 7.9: een leeg veld rekent automatisch (alleen bij capaciteit en vermogen).
+    function optioneel(id, veld, min, max, tekst) {
+      if (String(waarden[id] == null ? '' : waarden[id]).trim() === '') return;
+      getal(id, veld, min, max, tekst);
+    }
+    if (waarden['za-corrfactor'] !== undefined) getal('za-corrfactor', 'corrFactor', 1, 2, 'Vul een factor tussen 1 en 2 in.');
+    optioneel('za-accukwh', 'accuKwh', 0.5, 1000, 'Vul een capaciteit tussen 0,5 en 1000 kWh in, of laat het veld leeg.');
+    optioneel('za-accukw', 'accuKw', 0.1, 100, 'Vul een vermogen tussen 0,1 en 100 kW in, of laat het veld leeg.');
+    if (waarden['za-accumin'] !== undefined) getal('za-accumin', 'accuMin', 0, 50, 'Vul een percentage tussen 0 en 50 in.');
     [['feed', waarden.feed], ['feedCost', waarden.feedCost]].forEach(function (x) {
       Object.keys(x[1] || {}).forEach(function (y) {
         var tekst = String(x[1][y] == null ? '' : x[1][y]).trim(), v = beOvInvoerGetal(tekst);
@@ -15296,7 +16902,23 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
   function beOvDialoogTekst(settings, vg, jaren) {
     var c = settings.compare, model = beOvVerliesModel(c), kaal = beOvCmpKaal(settings), methode = beOvMethode(c);
     var perJaar = jaren.map(function (y) { var t = beOvCmpTarief(settings, y); return t ? y + ': afnemen € ' + beOvGetal(t.vastAf, 4) + ', terugleveren € ' + beOvGetal(t.vastTerug, 4) : y + ': energiebelasting onbekend'; }).join(' · ');
-    var uit = {tarief: Number.isFinite(kaal) ? (c.tariefJaar === 'kaal' ? '' : '= € ' + beOvGetal(kaal, 4) + ' levering + energiebelasting ' + c.tariefJaar + '. ') + 'Per kWh op het vaste contract, ' + perJaar + '.'
+    var vandaag = iso(new Date()), acm = beOvVastAcmBron(c) ? beOvVastAcmRegels(settings, vandaag, vandaag)[0] : null;
+    // 7.9: met de ACM-mediaan verschilt het tarief per contractjaar; een kalenderjaar kan er twee raken. Dan per
+    // contractjaar (vanaf vandaag) de jaren die het raakt, elk met de energiebelasting van dat jaar.
+    if (acm) {
+      var laatsteJaar = jaren[jaren.length - 1], stukken = [];
+      beOvVastAcmRegels(settings, vandaag, laatsteJaar + '-12-31').forEach(function (r) {
+        var eind = r.eind, van = r.begin < vandaag ? vandaag : r.begin;
+        jaren.forEach(function (y) {
+          if (y < van.slice(0, 4) || y > eind.slice(0, 4)) return;
+          var t = beOvCmpTarief(settings, y, r.begin), a = y === van.slice(0, 4) ? van : y + '-01-01', b = y === eind.slice(0, 4) ? eind : y + '-12-31';
+          stukken.push(beOvDagTekst(a) + ' t/m ' + beOvDagTekst(b) + ' ' + y + ': ' + (t ? 'afnemen € ' + beOvGetal(t.vastAf, 4) + ', terugleveren € ' + beOvGetal(t.vastTerug, 4) : 'energiebelasting onbekend'));
+        });
+      });
+      perJaar = stukken.join(' · ');
+    }
+    var uit = {tarief: acm ? (Number.isFinite(kaal) ? 'Nu: ' + beOvVastAcmTekst(acm) + '. Per kWh op het vaste contract, ' + perJaar + '.' : 'De energiebelasting van ' + acm.jaar + ' ontbreekt bij de jaartarieven; vul het jaartarief in.')
+      : Number.isFinite(kaal) ? (c.tariefJaar === 'kaal' ? '' : '= € ' + beOvGetal(kaal, 4) + ' levering + energiebelasting ' + c.tariefJaar + '. ') + 'Per kWh op het vaste contract, ' + perJaar + '.'
       : 'De energiebelasting van ' + c.tariefJaar + ' ontbreekt bij de jaartarieven; kies een ander jaar of vul het jaartarief in.'};
     uit.wijze = methode === 'omvormer' ? 'We nemen je gemeten verbruik min je zonne-opwek: dat is wat je zonder accu van het net had gehaald. Het verliesmodel verandert de uitkomst dan niet; het staat er als tweede uitkomst naast.'
       : methode === 'model' ? 'We nemen wat er van het net kwam, halen de accu eraf en trekken het verlies uit je verliesmodel af; je gemeten verbruik bepaalt alleen de verdeling over de dag. Meer verlies betekent minder verbruik zonder accu, dus de accu komt er slechter uit.'
@@ -15449,7 +17071,7 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:var(--be-theme-line);--be-c
 
 .za-table th[scope=row]{text-align:left;font-size:13px;font-weight:400;text-transform:none;letter-spacing:0;color:var(--ink);white-space:normal;min-width:9em}
 .za-table .known-row th,.za-table .known-row td{font-weight:700;border-top:2px solid var(--line)}.za-table tfoot th[scope=row]{font-weight:700}
-.za-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.za-beta{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;padding:1px 7px;border:1px solid currentColor;border-radius:999px;opacity:.7;vertical-align:middle;white-space:nowrap}.za-tegels strong{white-space:nowrap}.za-tegels small+strong{display:block}
+.za-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}.za-beta{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;padding:1px 7px;border:1px solid currentColor;border-radius:999px;opacity:.7;vertical-align:middle;white-space:nowrap}.za-tegels strong{white-space:nowrap}@media(min-width:1000px){.za-tegels.za-vier{grid-template-columns:repeat(4,1fr)}}.za-tegels small+strong{display:block}
 dialog.za-dialoog{border:1px solid var(--line);border-radius:10px;background:var(--paper);color:var(--ink);padding:0;width:min(760px,calc(100vw - 24px));max-height:calc(100dvh - 24px);font:inherit}
 dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-direction:column;max-height:calc(100dvh - 26px)}
 .za-kop{padding:16px 18px 6px}.za-inhoud{padding:0 18px 12px;overflow:auto}.za-voet{padding:10px 18px 14px;border-top:1px solid var(--line);background:var(--paper)}
@@ -15708,7 +17330,7 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
         var result=amounts[2],daily=point.key.length===10,kind=result===null?'Nog onbekend':Math.abs(result)<.005?'Geen kosten of opbrengst':result<0?'Stroomkosten':'Stroomopbrengst';
         html+='<div class="stream-result"><span>Netto stroomresultaat '+(daily?'van deze dag':'van deze maand')+'</span><strong class="'+signedClass(result)+'">'+streamMoney(result)+' <small>'+kind.toLowerCase()+'</small></strong><span>Verkoop − inkoop</span></div>';
       }
-      html+='<p class="tip-foot">'+(known.provisional?'Inclusief eigen cache · voorlopig. ':'')+'2 cent opslag inbegrepen · '+(beOvSettings.tax?'met EB na saldering':'zonder EB')+' · '+(beOvSettings.vat?'incl. btw':'excl. btw')+' · '+(tooltipPinned?'Vastgezet · klik opnieuw om los te maken.':'Klik om vast te zetten; ← → voor vorige/volgende.')+'</p>';
+      html+='<p class="tip-foot">'+(known.provisional?'Inclusief eigen cache · voorlopig. ':'')+'2 cent opslag inbegrepen · '+(beOvSettings.tax?(point.key>='2027'?'met EB na correctie thuisbatterij':'met EB na saldering'):'zonder EB')+' · '+(beOvSettings.vat?(point.key>='2027'?'afname incl. btw':'incl. btw'):'excl. btw')+' · '+(tooltipPinned?'Vastgezet · klik opnieuw om los te maken.':'Klik om vast te zetten; ← → voor vorige/volgende.')+'</p>';
       tip.innerHTML=html;tip.hidden=false;tooltipIndex=index;var stage=$('chart-stage');if(stage){stage.setAttribute('data-active','true');stage.querySelectorAll('[data-chart-column]').forEach(function(g){g.toggleAttribute('data-selected',+g.dataset.chartColumn===index);});}var hint=$('chart-tip-hint');if(hint)hint.hidden=true;
     }
     function hideChartTip(){var stage=$('chart-stage');if(stage){stage.removeAttribute('data-active');stage.querySelectorAll('[data-chart-column]').forEach(function(g){g.removeAttribute('data-selected');});}var tip=$('chart-tooltip'),hint=$('chart-tip-hint');if(tip)tip.hidden=true;if(hint)hint.hidden=false;tooltipIndex=-1;}
@@ -15768,7 +17390,7 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
       var buy=t.ebGrossShown===null?null:t.buyShown+t.ebGrossShown,sell=t.ebCreditShown===null?null:t.sellShown+t.ebCreditShown;
       var h='<div class="month-detail"><p class="detail-period">'+date(m.from)+' t/m '+date(m.to)+' · '+(m.forecast?'prognose':m.provisional?'inclusief voorlopige eigen cache':'bekende brongegevens')+'</p><div class="detail-grid"><div><h3>1. Inkoop · '+fmt(t.imp,2)+' kWh</h3>'+
         row('Stroom zonder opslag',signedMoney(-t.buyShown+fi))+row('Opslag · '+(s.vat?'2 cent incl. btw':'1,65289 cent excl. btw')+' / kWh',signedMoney(-fi))+row('Energiebelasting afname',signedMoney(t.ebGrossShown===null?null:-t.ebGrossShown))+row('Totaal inkoop',signedMoney(buy===null?null:-buy),'total')+'<p class="help">Gemiddeld '+(buy===null||!t.imp?'—':'€ '+fmt(buy/t.imp,5))+' / kWh, inclusief gekozen EB/btw.</p></div><div><h3>2. Verkoop · '+fmt(t.exp,2)+' kWh</h3>'+
-        row('Opbrengst vóór opslag',signedMoney(t.sellShown+fe))+row('Opslag · '+(s.vat?'2 cent incl. btw':'1,65289 cent excl. btw')+' / kWh',signedMoney(-fe))+row('EB terug door salderen / tariefverdeling',signedMoney(t.ebCreditShown))+row('Totaal verkoop',signedMoney(sell),'total')+'<p class="help">Gemiddeld '+(sell===null||!t.exp?'—':'€ '+fmt(sell/t.exp,5))+' / kWh. Saldering wordt over het contract berekend.</p></div><div><h3>3. Vaste posten en voorschot</h3>'+
+        row('Opbrengst vóór opslag',signedMoney(t.sellShown+fe))+row('Opslag · '+(s.vat?'2 cent incl. btw':'1,65289 cent excl. btw')+' / kWh',signedMoney(-fe))+row(t.corrKwh>0.005?(t.saldKwh>0.005?'EB terug door salderen en correctie thuisbatterij':'EB terug door correctie thuisbatterij'):'EB terug door salderen / tariefverdeling',signedMoney(t.ebCreditShown))+row('Totaal verkoop',signedMoney(sell),'total')+'<p class="help">Gemiddeld '+(sell===null||!t.exp?'—':'€ '+fmt(sell/t.exp,5))+' / kWh. '+(t.corrKwh>0.005?'Vanaf 2027 wordt niet meer gesaldeerd; de correctie thuisbatterij is per kalendermaand berekend.':'Saldering wordt over het contract berekend.')+'</p></div><div><h3>3. Vaste posten en voorschot</h3>'+
         row('Vaste levering',signedMoney(-f.supplier))+row('Netbeheer',signedMoney(-f.network))+row('Vermindering energiebelasting',signedMoney(f.credit))+row('Vaste posten samen',signedMoney(m.vast),'total')+row(s.paymentMode==='actual'?'Ingevoerde betalingen':'Voorschot volgens ingangsdatums',signedMoney(m.advance))+'</div><div><h3>4. Effect op jouw saldo</h3>'+
         row('Stroom: verkoop − inkoop',signedMoney(m.stroom))+row('Vaste posten',signedMoney(m.vast))+row('Voorschot',signedMoney(m.advance))+row('Deze maand erbij / eraf',signedMoney(m.stroom===null||m.vast===null?null:Math.round((m.stroom+m.vast+m.advance)*100)/100),'total')+row('Opgeteld saldo',signedMoney(m.saldo),'total');
       if(projection)h+=row('Verwacht saldo na deze maand','~ '+signedMoney(projection.saldo));
@@ -15824,14 +17446,15 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
     function render(){
       if(!latest)return;
       if(latest.id!==verversKlantUitPad()){load();return;}
-      var s=beOvSettings,all=beOvCalculate(latest.rows,s),r=latest.range,rows=selected(all,r),t=beOvTotal(rows);
+      var kw=Object.assign(beOvKwartierLees(latest.id),zaGeheugen.id===latest.id?zaGeheugen.dagen:{});
+      var s=beOvSettings,all=beOvCalculate(latest.rows,s,kw),r=latest.range,rows=selected(all,r),t=beOvTotal(rows);
       var today=iso(new Date()),yesterday=beOvAdd(today,-1),end=r.b<today?r.b:today,n=beOvDays(r.a,end);
       var historicEnd=r.b<yesterday?r.b:yesterday,historic=rows.filter(function(d){return d.key<=historicEnd;});
       var missing=Math.max(0,beOvDays(r.a,historicEnd)-historic.length),provisional=rows.filter(function(d){return d.voorlopig;});
       var partial=rows.some(function(d){return d.key<today&&d.deelresultaat;});
       var statement=beOvStatementData(all,r,s,end),f=beOvFixed(r.a,end,s),comparison=!s.tax||!s.vat;
       var ledgerRange=statementRange(r),ledgerEnd=ledgerRange.b<today?ledgerRange.b:today,ledgerStatement=beOvStatementData(all,ledgerRange,s,ledgerEnd);
-      var forecast=latest.history===undefined?{rows:null,reason:'laden',base:0}:beOvForecast(all,ledgerRange,s,today,latest.history),prediction=null;
+      var forecast=latest.history===undefined?{rows:null,reason:'laden',base:0}:beOvForecast(all,ledgerRange,s,today,latest.history,kw),prediction=null;
       var blocked=missing||latest.contextMissing||partial||latest.contextPartial||latest.errors.length;
       if(forecast.rows&&!blocked)prediction=beOvStatementData(forecast.rows,ledgerRange,s,ledgerRange.b);
       var cacheDays=provisional.filter(function(d){return d.eigenCache;}).map(function(d){return d.key;});
@@ -15860,7 +17483,7 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
         html+='<p class="notice warning">Saldeerplafond actief (contract vanaf '+date(c)+'): '+fmt(d.salderingPlafondKwh)+' kWh teruglevering telt niet mee voor EB-verrekening, ongeveer '+money(eur)+' incl. btw. Dit is niet-duurzame teruglevering boven de wettelijke 5.000 kWh (teruglevering hoger dan de geschatte pv-opwek). Verrekent je leverancier dit toch, zet dan onder Geavanceerd “alles salderen” aan.</p>';});
       if(todayRow&&(todayRow.deelresultaat||todayRow.voorlopig))html+='<p class="help">Vandaag is nog onvolledig. Vaste dagkosten en voorschot lopen t/m vandaag.'+(todayRow.prijsOnvolledig?' Niet alle gemeten stroom heeft al een prijs; alleen het geprijsde deel telt mee.':'')+'</p>';
       html+='</section>';
-      var kw=Object.assign(beOvKwartierLees(latest.id),zaGeheugen.id===latest.id?zaGeheugen.dagen:{}),prijzen=beOvPrijsLees();
+      var prijzen=beOvPrijsLees();
       // Uitklapdelen die open stonden, blijven open na opnieuw tekenen.
       ['za-vandaag','za-kwartieren','za-opbouw','za-dagen','za-kwartier-dag','za-kant','za-uitleg'].forEach(function(id){var el=$(id);if(el)zaOpenDelen[id]=el.open;});
       // "Vandaag tot nu toe": wat Actueel het laatst berekende, als dat van deze installatie is en hoogstens tien
@@ -15873,13 +17496,15 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
       // Dagen zonder bruikbare kwartierdata. Een dag die leeg terugkwam, wordt na drie dagen opnieuw aangeboden;
       // als de zon meetelt, ook een dag waarvan de zon nog niet op het dagtotaal is gecorrigeerd (zt = wanneer dat
       // voor het laatst is geprobeerd: ook dan drie dagen wachten, anders vraagt elke klik dezelfde dagen opnieuw).
-      var zaOpen=rows.filter(function(d){var k=kw[d.key];return d.key<today&&d.accuBekend===true&&!d.voorlopig&&!d.deelresultaat&&!(beOvKwartierGeldig(k)&&(s.compare.meting==='net'||k.z))&&!(k&&(Date.now()-k.leeg<259200000||Date.now()-k.zt<259200000));}).map(function(d){return d.key;});
+      var zaOpen=rows.filter(function(d){var k=kw[d.key];return d.key<today&&d.accuBekend===true&&!d.voorlopig&&!d.deelresultaat&&!(beOvKwartierKlaar(d.key,k)&&(s.compare.meting==='net'||k.z))&&!(k&&(Date.now()-k.leeg<259200000||Date.now()-k.zt<259200000));}).map(function(d){return d.key;});
       beOvPrijsVraag('financieel',vg.prijsDagen,prijzen);
       // De dag voor "Per kwartier": de gekozen dag, anders de laatste dag van de vergelijking.
       var zaKwDagen=vg.dagen.map(function(d){return d.key;});
       if(zaKwDagen.indexOf(zaKwDag)<0)zaKwDag=zaKwDagen.length?zaKwDagen[zaKwDagen.length-1]:null;
-      var zaKw=zaKwDag?{dag:zaKwDag,dagen:zaKwDagen,rijen:beOvDagKwartieren(kw[zaKwDag],beOvVerliesModel(sVg.compare),prijzen[zaKwDag],vg.meting,!!sVg.compare.dynUur,beOvCmpTarief(sVg,zaKwDag.slice(0,4)))}:null;
-      html+=beOvPaneelHtml(vg,sVg,{verstreken:n,begin:r.a,eind:end,open:zaOpen.length,bezig:zaBezig,status:zaTekst,delen:zaOpenDelen,vandaag:zaDag,kwartier:zaKw});
+      var zaKw=zaKwDag?{dag:zaKwDag,dagen:zaKwDagen,rijen:beOvDagKwartieren(kw[zaKwDag],beOvVerliesModel(sVg.compare),prijzen[zaKwDag],vg.meting,!!sVg.compare.dynUur,beOvCmpTarief(sVg,zaKwDag.slice(0,4),zaKwDag))}:null;
+      // 7.9: het beste plan achteraf voor één gekozen dag, standaard de laatste dag met kwartierdata per netmeter en accu.
+      var zaOpt=zaKwDagen.length>0;
+      html+=beOvPaneelHtml(vg,sVg,{verstreken:n,begin:r.a,eind:end,open:zaOpen.length,bezig:zaBezig,status:zaTekst,delen:zaOpenDelen,vandaag:zaDag,kwartier:zaKw,optimaal:zaOpt});
       // Opnieuw tekenen vervangt alles: zet de focus terug op hetzelfde element (prijzen komen om de paar seconden binnen).
       var zaFocus=shadow.activeElement&&$('content').contains(shadow.activeElement)?shadow.activeElement.id:'';
       $('content').innerHTML=html;
@@ -15890,7 +17515,7 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
       if($('za-kw-dag'))$('za-kw-dag').onchange=function(){zaKwDag=this.value;render();};
       // De nieuwste dagen komen vanzelf binnen: alleen dagen van de laatste week, hoogstens drie tegelijk en elke dag
       // één keer per paginalading. De rest op verzoek, zodat Balans niet ongevraagd honderden verzoeken krijgt.
-      var zaWeek=beOvAdd(today,-7),zaNieuw=zaBezig||zaGepland||zaGestopt?[]:zaOpen.filter(function(k){return k>=zaWeek&&!beOvKwartierGeldig(kw[k])&&!zaAuto[k];}).slice(-3);
+      var zaWeek=beOvAdd(today,-7),zaNieuw=zaBezig||zaGepland||zaGestopt?[]:zaOpen.filter(function(k){return k>=zaWeek&&!beOvKwartierKlaar(k,kw[k])&&!zaAuto[k];}).slice(-3);
       // Een dag telt pas als geprobeerd wanneer het ophalen echt begint (zaHaal): twee keer tekenen vlak na elkaar
       // mag geen dagen overslaan.
       if(zaNieuw.length){zaGepland=true;setTimeout(function(){zaGepland=false;zaHaal(zaNieuw,true);},0);}
@@ -15899,9 +17524,9 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
       if(chartUnit==='eur'&&chartRows.length&&chartRows[0].key.length===10)showChartTip(chartRows.length-1);
       var feeFactor=s.vat?1:1/BTW,feeImport=t.imp*.02*feeFactor,feeExport=t.exp*.02*feeFactor;
       var detail=row('Inkoop stroom zonder opslag',signedMoney(-(t.buyShown-feeImport)))+row('Opslag inkoop · '+fmt(t.imp)+' kWh × '+(s.vat?'€ 0,02000':'€ 0,0165289'),signedMoney(-feeImport))+row('EB over afname',signedMoney(t.ebGrossShown===null?null:-t.ebGrossShown))+row('Totaal inkoop inclusief gekozen EB',signedMoney(buy===null?null:-buy),'total')+
-        row('Verkoop stroom vóór opslag',signedMoney(t.sellShown+feeExport))+row('Opslag verkoop · '+fmt(t.exp)+' kWh × '+(s.vat?'€ 0,02000':'€ 0,0165289'),signedMoney(-feeExport))+row('EB-verrekening saldering / tariefverdeling',signedMoney(t.ebCreditShown))+row('Netto verkoop inclusief gekozen EB',signedMoney(sell),'total')+
+        row('Verkoop stroom vóór opslag',signedMoney(t.sellShown+feeExport))+row('Opslag verkoop · '+fmt(t.exp)+' kWh × '+(s.vat?'€ 0,02000':'€ 0,0165289'),signedMoney(-feeExport))+row(t.corrKwh>0.005?'EB-verrekening saldering / correctie thuisbatterij':'EB-verrekening saldering / tariefverdeling',signedMoney(t.ebCreditShown))+row('Netto verkoop inclusief gekozen EB',signedMoney(sell),'total')+
         row('Stroomresultaat',signedMoney(rows.length?t.result:null),'total')+row('Vaste levering',signedMoney(-f.supplier))+row('Netbeheer',signedMoney(-f.network))+row('Belastingvermindering',signedMoney(f.credit))+row('Maandafronding',signedMoney(statement.full===null||t.result===null||f.net===null?null:statement.full-t.result-f.net))+row('Voorschotten',signedMoney(statement.advance))+row($('period').value==='month'?'Deze maand erbij / eraf':'Saldo van deze selectie',signedMoney(statement.saldo),'total');
-      detail+='<p class="help">De opslag is al verwerkt: € 0,02 incl. btw, of € 0,02 / 1,21 excl. btw. Saldering: '+(s.salderen?'aan':'uit')+(function(){var h=null;rows.forEach(function(r){if(r.herkomst)h=r.herkomst;});return h?' · duurzaam '+fmt(h.duurzaam)+' kWh volledig, overig '+fmt(h.overig)+' kWh waarvan '+fmt(h.overigMee)+' meegeteld (max 5.000)'+(h.pvOnbekendeDagen?' · '+h.pvOnbekendeDagen+' dagen zonder pv-gegeven geschat':''):'';})()+' · EB-tariefverdeling '+(s.taxAllocation==='afname'?'afnamegewogen':s.taxAllocation==='werkelijk'?'werkelijk verbruik per tariefperiode':'tijdsevenredig')+'. Deze verrekening is een raming; de leveranciersnota is bepalend.</p>';
+      detail+='<p class="help">De opslag is al verwerkt: € 0,02 incl. btw, of € 0,02 / 1,21 excl. btw. Saldering: '+(s.salderen?'aan':'uit')+(function(){var h=null;rows.forEach(function(r){if(r.herkomst)h=r.herkomst;});return h?' · duurzaam '+fmt(h.duurzaam)+' kWh volledig, overig '+fmt(h.overig)+' kWh waarvan '+fmt(h.overigMee)+' meegeteld (max 5.000)'+(h.pvOnbekendeDagen?' · '+h.pvOnbekendeDagen+' dagen zonder pv-gegeven geschat':''):'';})()+' · EB-tariefverdeling '+(s.taxAllocation==='afname'?'afnamegewogen':s.taxAllocation==='werkelijk'?'werkelijk verbruik per tariefperiode':'tijdsevenredig')+(t.corrKwh>0.005?(function(){var geschat=rows.filter(function(r){return r.corrBron==='dag';}).length;return ' · correctie thuisbatterij vanaf 2027: '+fmt(t.corrKwh)+' kWh zonder EB, per kalendermaand min(factor × ontladen naar het net, geladen uit het net), per kwartier gemeten'+(geschat?' ('+geschat+(geschat===1?' dag':' dagen')+' zonder kwartierdata geschat uit de dagtotalen, wat hoger uitvalt)':'');})():'')+(function(){var n=rows.filter(function(r){return r.corrBron==='onbekend';}).length;return n?' · '+n+(n===1?' voorlopige dag':' voorlopige dagen')+' nog zonder correctie thuisbatterij: die volgt als Balans de dag heeft verwerkt':'';})()+'. Deze verrekening is een raming; de leveranciersnota is bepalend.</p>';
       $('calculation').innerHTML=detail;
     }
     // 7.6: hoogstens eens per drie seconden opnieuw tekenen terwijl de day-ahead-prijzen binnenkomen (beOvPrijsVraag).
@@ -15988,8 +17613,8 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
       var dlg=$('za-dialoog');if(!dlg||typeof dlg.showModal!=='function'||dlg.open)return;
       var nu=new Date().getFullYear(),timer=0;
       function waarden(){
-        var w={vandaag:$('za-vandaag').checked,feed:{},feedCost:{},rates:beOvSettings.rates};
-        ['za-tarief','za-tariefjaar','za-day','za-dynfee','za-dynterug','za-dynday','za-dynuur','za-meting','za-verlies','za-pv','za-idle','za-rte'].forEach(function(id){w[id]=$(id).value;});
+        var w={vandaag:$('za-vandaag').checked,corr:$('za-corr').checked,feed:{},feedCost:{},rates:beOvSettings.rates};
+        ['za-vastbron','za-tarief','za-tariefjaar','za-day','za-dynfee','za-dynterug','za-dynday','za-dynuur','za-meting','za-verlies','za-pv','za-idle','za-rte','za-corrfactor','za-accukwh','za-accukw','za-accumin'].forEach(function(id){w[id]=$(id).value;});
         dlg.querySelectorAll('[data-za-feed]').forEach(function(i){w.feed[i.dataset.zaFeed]=i.value;});
         dlg.querySelectorAll('[data-za-cost]').forEach(function(i){w.feedCost[i.dataset.zaCost]=i.value;});
         return w;
@@ -16004,6 +17629,7 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
           if(fout)i.setAttribute('aria-invalid','true');else i.removeAttribute('aria-invalid');
         });
         $('za-verlies').disabled=$('za-meting').value==='net';
+        $('za-tarief').disabled=$('za-tariefjaar').disabled=$('za-vastbron').value!=='eigen';
         if(!gelezen.compare){$('za-voorbeeld').textContent='Controleer de gemarkeerde velden.';return gelezen;}
         var z=zaLaatste,st=Object.assign({},beOvSettings,{vat:true,tax:true,compare:gelezen.compare});
         var tekst=beOvDialoogTekst(st,z?beOvVergelijk(z.rows,st,z.a,z.b,z.kw,z.prijzen,z.today):null,[String(nu),String(nu+1)]);
@@ -16088,7 +17714,7 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
     }
     function exportCSV() {
       if(!latest)return;
-      var rows=selected(beOvCalculate(latest.rows,beOvSettings),latest.range),basis=(beOvSettings.tax?'met EB':'zonder EB')+'; '+(beOvSettings.vat?'met btw':'zonder btw');
+      var rows=selected(beOvCalculate(latest.rows,beOvSettings,Object.assign(beOvKwartierLees(latest.id),zaGeheugen.id===latest.id?zaGeheugen.dagen:{})),latest.range),basis=(beOvSettings.tax?'met EB':'zonder EB')+'; '+(beOvSettings.vat?'met btw':'zonder btw');
       var out=[];
       rows.forEach(function(r){out.push({'Datum':r.key,'Afname kWh':r.imp,'Teruglevering kWh':r.exp,'Inkoop EUR':r.buyShown,'Verkoop EUR':r.sellShown,'EB model EUR':r.ebShown,'Variabel resultaat EUR':r.result,'Salderingscontract vanaf':r.contract,'Voorlopig':r.voorlopig?'ja':'nee','Eigen cache':r.eigenCache?'ja':'nee','Onvolledig dagdeel':r.deelresultaat?'ja':'nee','Prijzen onvolledig':r.prijsOnvolledig?'ja':'nee','Cache bijgewerkt':r.bijgewerkt?new Date(r.bijgewerkt).toISOString():'','Weergave':basis});});
       beCsvSlaOp('Balans-Energieoverzicht-'+latest.range.a+'-tot-'+latest.range.b+'.csv',out);
@@ -16237,6 +17863,403 @@ dialog.za-dialoog::backdrop{background:#0007}.za-dialoog form{display:flex;flex-
     setInterval(maintain,1500);maintain();
   }
 
+
+  // 7.9: "Beste plan achteraf" als eigen pagina onder Financieel in het menu (gevraagd door de beheerder, 11-12-2026),
+  // net als de Fact(uur)checker een eigen laag over de inhoud, met hash #beste-plan.
+  // De pagina haalt de gekozen dag zelf op (results-v2, interval=day: één verzoek per dag, alleen voor de dag die in
+  // beeld is, met minstens 1,25 s ertussen) en bewaart de kwartierdata en wat Balans per markt afrekende in
+  // BE_PLAN_KEY:<id>, hooguit BE_PLAN_DAGEN dagen. Heeft Financieel de dag al met de exacte zonopwek (beOvKwartierVol),
+  // dan gaan die kwartierdata voor. Day-ahead-prijzen komen uit de prijshistorie, onbalansprijzen uit de onbalanscache.
+  // 31 dagen terug. Verrekenprijzen bij TenneT komen in stukken van hooguit 27 dagen rond de dag in beeld
+  // (BE_PLAN_VRAAG, zie afrr-market.js): twee aanvragen dekken alles.
+  var BE_PLAN_HERKANS = 3, BE_PLAN_HERKANS_MS = 10000;
+  var BE_PLAN_KEY = 'be_plan_dagen_v1', BE_PLAN_DAGEN = 31, BE_PLAN_TERUG = 31, BE_PLAN_VRAAG = 'be_onbalans_plan_vraag_v1', BE_PLAN_STATUS = 'be_onbalans_plan_status_v1';
+  function bePlanLees(id) {
+    try { var o = JSON.parse(localStorage.getItem(BE_PLAN_KEY + ':' + id) || '{}'); return o && typeof o === 'object' ? o : {}; } catch (_) { return {}; }
+  }
+  // Bewaart dag erbij en houdt de BE_PLAN_DAGEN nieuwste datums (zoveel biedt de pagina aan).
+  function bePlanSchrijf(id, dag, waarde) {
+    var o = bePlanLees(id);
+    o[dag] = waarde;
+    Object.keys(o).sort().reverse().slice(BE_PLAN_DAGEN).forEach(function (k) { delete o[k]; });
+    try { localStorage.setItem(BE_PLAN_KEY + ':' + id, JSON.stringify(o)); return true; } catch (_) { return false; }
+  }
+  (function () {
+    if (window.__beBestePlan) return; window.__beBestePlan = true;
+    var HASH = '#beste-plan', root, shadow, opened = false, link = null, dag = null, laatste = null, wacht = 0;
+    // Per dag wat het ophalen in deze sessie opleverde: 'bezig' of {reden, fout}; geheugen = wat niet bewaard kon worden.
+    // herhaald = de dagen die deze pagina al een tweede keer ophaalde (zie teken).
+    var haal = {}, haalId = null, geheugen = {}, herhaald = {}, bezig = false, laatsteVerzoek = 0, laatsteWens = 0, wensDag = 0;
+    // 7.9: het venster van de afgelopen 24 uur ({tot, res, op, bezig, fout}) en de gemeten lading om middernacht per
+    // dagstart (uit de metingen die de Coulombtelling 30 dagen bewaart).
+    var venster = {tot: 0, id: null, sleutel: '', res: null, op: 0, bezig: false, fout: '', j: null, rijen: null, poging: 0, keer: 0}, vensterTimer = 0, soc = {id: null, op: 0, bezig: false, per: {}};
+    // 7.9: de dobbelsteen-EMS (beOptDobbel). Per gekozen dag het zaad van "Gooi opnieuw"; zonder geldt dat van de
+    // uren zelf, zodat dezelfde dag dezelfde worp laat zien. toonMet tekent de pagina met de dobbelsteen erbij.
+    // De duizend worpen kosten enkele tienden van een seconde op een telefoon: alleen opnieuw als de uitkomst van het
+    // plan of het zaad verandert (de pagina tekent vaker opnieuw dan dat).
+    var dobbelZaad = {}, dobbelVorig = {sleutel: '', uit: null};
+    function dobbel(r) {
+      if (!r || !r.ok || !r.volledig) return null;
+      var sleutel = [dag, dobbelZaad[dag], r.kwartieren[0].t, r.kwartieren.length, r.max, r.plan.kosten, r.opbrengst, r.start.kwh, r.eind.echt, r.kwh, r.kw].join('|');
+      if (dobbelVorig.sleutel !== sleutel) dobbelVorig = {sleutel: sleutel, uit: beOptDobbel(r, dobbelZaad[dag], 1000)};
+      return dobbelVorig.uit;
+    }
+    function toonMet(body, ctx) {
+      var oud = shadow.getElementById('za-opt-dobbel'), r = ctx.res;
+      laatste = {dagen: ctx.dagen, res: r, dobbel: dobbel(r)};
+      ctx.dobbel = {uit: laatste.dobbel, open: !!(oud && oud.open)};
+      body.innerHTML = beOptimaalHtml(ctx);
+    }
+    function vensterSleutel() { return JSON.stringify([beOvSettings.compare, beOvSettings.rates]); }
+    // Rekent het venster uit de bewaarde metingen (venster.j) en prijsrijen: na het ophalen, en opnieuw als de
+    // instellingen veranderen of de capaciteit van Balans binnenkomt.
+    function rekenVenster() {
+      var van = venster.tot - 86400000, alle = beOvPrijsLees();
+      beOvPrijsVraag('plan', [beOvDatum.format(new Date(van)), beOvDatum.format(new Date(venster.tot - 1))], alle);
+      venster.sleutel = vensterSleutel();
+      venster.res = !venster.j || !Array.isArray(venster.j.rows) ? {ok: false, reden: 'data'}
+        : beOptVenster(venster.j.rows, van, venster.tot, {st: beOvSettings, id: venster.id, klaar: teken, da: beOptDaPrijs(alle, BEDayAhead.prijzen()), onbalans: onbalansLees(), rijen: venster.rijen});
+    }
+    // Lukt het ophalen niet, of is het antwoord nog niet compleet, dan volgen vlak na elkaar BE_PLAN_HERKANS nieuwe
+    // pogingen; zolang blijft staan wat er was, of "worden opgehaald". Gezien op 22-12-2026: na het laden mislukte de
+    // eerste aanvraag, de pagina noemde dat "niet compleet" en probeerde het pas na twee minuten opnieuw.
+    // Een verzoek dat blijft hangen (slaapstand, netwerkwissel) mag de pagina niet vasthouden: na twintig seconden telt
+    // het als mislukt. Zonder grens bleef elke andere dag op "worden opgehaald" staan (review 22-12-2026).
+    function binnenTijd(belofte) {
+      var klok;
+      return Promise.race([belofte, new Promise(function (_, mis) { klok = setTimeout(function () { mis(new Error('geen antwoord')); }, 20000); })])
+        .then(function (v) { clearTimeout(klok); return v; }, function (e) { clearTimeout(klok); throw e; });
+    }
+    function vensterMislukt(r) { return !!r && !r.ok && (r.reden === 'data' || r.reden === 'fout'); }
+    function haalVenster(id) {
+      var tot = beOptVensterEind(Date.now(), onbalansLees()), van = tot - 86400000;
+      venster.bezig = true; venster.poging = tot;
+      var u = new URL('/customer/current-history/api/', location.origin);
+      u.searchParams.set('installation', id); u.searchParams.set('start', String(van)); u.searchParams.set('end', String(Date.now()));
+      // De kwartierprijzen van Actueel: wat de pagina al heeft als dat het venster dekt (vlak na het laden nog niet),
+      // anders de prijslijst zelf (met de aanvullingen van de plugin).
+      var rijen = typeof isActueelPagina === 'function' && isActueelPagina() && beOptRijenGenoeg(actueelRijen, van, tot) ? Promise.resolve(actueelRijen)
+        : binnenTijd(origFetch(location.origin + '/customer/current-prices/api/', {credentials: 'same-origin', cache: 'no-store'}).then(function (r) { return r.ok ? r.json() : null; }))
+          // Zoals Actueel zelf: alleen rijen met een prijs.
+          .then(function (j) { return j && Array.isArray(j.prices) ? j.prices.map(actueelPrijsRij).filter(function (r) { return Number.isFinite(r.ki) || Number.isFinite(r.ke); }) : null; }).catch(function () { return null; });
+      Promise.all([origFetch(u.href, {credentials: 'same-origin', cache: 'no-store'}).then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }), rijen]).then(function (x) {
+        if (klant() !== id) return;
+        var vorig = venster, keer = vorig.id === id ? vorig.keer : 0;
+        venster = {tot: tot, id: id, sleutel: '', op: Date.now(), bezig: true, fout: '', res: null, j: x[0], rijen: x[1], poging: tot, keer: 0};
+        rekenVenster();
+        if (vensterMislukt(venster.res)) mislukt(vorig, keer, venster);
+      }).catch(function (e) {
+        if (klant() !== id) return;
+        mislukt(venster, venster.id === id ? venster.keer : 0, {tot: tot, id: id, sleutel: vensterSleutel(), op: 0, bezig: true, fout: e && e.message || 'geen verbinding', res: {ok: false, reden: 'fout'}, j: null, rijen: null, poging: tot, keer: 0});
+      }).then(function () { venster.bezig = false; teken(); });
+      // Een eerdere uitkomst van deze installatie blijft staan, met haar eigen tijden erboven.
+      function mislukt(vorig, keer, nieuw) {
+        // Hooguit drie kwartier, zoals de tegel: blijft het daarna mislukken, dan de reden in beeld en niet een uitkomst
+        // van uren geleden zonder waarschuwing (review 22-12-2026).
+        venster = vorig.id === id && vorig.res && vorig.res.ok && tot - vorig.tot <= 2700000 ? vorig : nieuw;
+        venster.op = Date.now(); venster.poging = tot; venster.keer = keer + 1;
+        clearTimeout(vensterTimer);
+        if (venster.keer <= BE_PLAN_HERKANS) vensterTimer = setTimeout(function () { if (!document.hidden) teken(); }, BE_PLAN_HERKANS_MS + 100);
+      }
+    }
+    // De lading (s, in procenten) van de meting die het dichtst bij elke dagstart ligt, hooguit vijf minuten ervandaan.
+    // Het openen maakt de database niet aan als hij er niet is (dat is aan de Coulombtelling): de upgrade wordt afgebroken.
+    function haalSoc(id, starts) {
+      soc.bezig = true;
+      new Promise(function (ok) {
+        if (typeof indexedDB === 'undefined') { ok(null); return; }
+        var open = indexedDB.open('be-own-energy-soc-v1');
+        open.onupgradeneeded = function () { try { open.transaction.abort(); } catch (_) {} };
+        open.onerror = open.onblocked = function () { ok(null); };
+        open.onsuccess = function () {
+          var db = open.result;
+          try {
+            var vraag = db.transaction('installations', 'readonly').objectStore('installations').get(id);
+            vraag.onsuccess = function () { db.close(); ok(vraag.result || null); };
+            vraag.onerror = function () { db.close(); ok(null); };
+          } catch (_) { db.close(); ok(null); }
+        };
+      }).then(function (rec) {
+        var rijen = rec && Array.isArray(rec.rows) ? rec.rows : [], per = {};
+        starts.forEach(function (t) {
+          // rijen = [t, s, bo], oplopend: de eerste op of na t, en die ervoor.
+          var a = 0, b = rijen.length;
+          while (a < b) { var m = (a + b) >> 1; if (rijen[m][0] < t) a = m + 1; else b = m; }
+          var beste = null;
+          [a - 1, a].forEach(function (i) { var r = rijen[i]; if (r && beOvFinite(r[1]) && r[1] >= 0 && r[1] <= 100 && Math.abs(r[0] - t) <= 300000 && (!beste || Math.abs(r[0] - t) < Math.abs(beste[0] - t))) beste = r; });
+          if (beste) per[t] = beste[1] / 100;
+        });
+        soc = {id: id, op: Date.now(), bezig: false, per: per};
+      }).catch(function () { soc = {id: id, op: Date.now(), bezig: false, per: {}}; }).then(teken);
+    }
+    // De stand van de TenneT-koppeling voor de melding bij ontbrekende onbalansprijzen. De sleutel zelf staat hier
+    // nergens: afrr-market.js meldt alleen of er een is.
+    function tennetStand() {
+      var t = {};
+      try { t = JSON.parse(localStorage.getItem(BE_PLAN_STATUS) || '{}') || {}; } catch (_) { t = {}; }
+      try { t.aan = localStorage.getItem('be_cfg_afrr_market') !== 'uit'; } catch (_) { t.aan = true; }
+      return t;
+    }
+    // Ontbreken er onbalansprijzen, dan de officiële verrekenprijzen vragen: het bereik van alle dagen die de pagina
+    // aanbiedt en de dag in beeld (afrr-market.js haalt een stuk rond die dag op). Hooguit één keer per minuut vernieuwd,
+    // en meteen bij een andere dag; afrr-market.js haalt alleen op zolang de vraag vers is, dus zolang deze pagina open
+    // staat met een onvolledige dag.
+    function vraagPrijzen(start, plek, aantal) {
+      if (Date.now() - laatsteWens < 60000 && start === wensDag) return;
+      laatsteWens = Date.now(); wensDag = start;
+      try {
+        localStorage.setItem(BE_PLAN_VRAAG, JSON.stringify({start: start - plek * 86400000 - 3600000, end: start + (aantal - plek) * 86400000 + 3600000, dag: start, op: laatsteWens}));
+        document.dispatchEvent(new Event('be-onbalans-plan-vraag'));
+      } catch (_) {}
+    }
+    function klant() { return geldigeKlant(KLANT) ? KLANT : null; }
+    function bouw() {
+      root = document.createElement('div'); root.id = 'be-beste-plan'; root.hidden = true;
+      root.style.cssText = 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:1040;overflow:auto;overscroll-behavior:contain';
+      shadow = root.attachShadow({mode: 'open'});
+      shadow.innerHTML = '<style>' +
+        ':host{--bg:#f6f5f9;--paper:#fff;--ink:#1f1d24;--muted:#6b6875;--line:#e4e1ea;--purple:#65419d;' +
+        '--laden:#257de0;--ontladen:#f47230;--accu:#00b894;--net:#dcd8e3;--plan:#1f1d24;--echt:#8a8694;--onb:#6a4ce2;--afrr:#ee7fac}' +
+        ':host([data-dark]){--bg:#15141a;--paper:#1f1d26;--ink:#ece9f3;--muted:#a19dac;--line:#34313d;' +
+        '--laden:#338ced;--ontladen:#e76624;--accu:#00a888;--net:#3d3a46;--plan:#ece9f3;--echt:#8f8a9b;--onb:#9887ef;--afrr:#e24d8b}' +
+        '*{box-sizing:border-box}' +
+        '.wrap{min-height:100%;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding:24px 28px 60px}' +
+        'h1{font-size:22px;margin:0 0 4px} .sub{color:var(--muted);margin:0 0 14px;max-width:900px}' +
+        '.kaart{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:16px 18px;margin-top:12px}' +
+        '.help{color:var(--muted);font-size:13px;margin:8px 0;max-width:1100px} a{color:var(--purple)}' +
+        '.za-beta{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--purple);border:1px solid var(--line);border-radius:6px;padding:1px 5px;vertical-align:middle}' +
+        'button,select{font:inherit;border:1px solid var(--line);background:var(--paper);color:var(--ink);border-radius:8px;padding:5px 10px}' +
+        'button{cursor:pointer} button:disabled{opacity:.4;cursor:default}' +
+        '.opt-dagkeuze{display:flex;gap:8px;align-items:center;margin:4px 0 14px} .opt-dagkeuze label{display:inline-flex;gap:8px;align-items:center}' +
+        '.opt-kern{display:flex;flex-wrap:wrap;gap:10px;align-items:stretch;margin:0 0 6px}' +
+        '.opt-kern>div{border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-width:150px;display:flex;flex-direction:column;justify-content:center}' +
+        '.opt-kern small{color:var(--muted);font-size:12px} .opt-kern b{font-size:20px;font-variant-numeric:tabular-nums} .opt-kern span{color:var(--muted);font-size:12px}' +
+        '.opt-kern .opt-pct{min-width:260px;flex:0 1 340px} .opt-kern .opt-pct b{font-size:38px;line-height:1.1}' +
+        '.opt-meter{height:8px;border-radius:4px;background:var(--net);margin-top:8px;overflow:hidden} .opt-meter i{display:block;height:100%;border-radius:4px;background:var(--purple)}' +
+        '.table-wrap{overflow-x:auto} table.za-table{border-collapse:collapse;width:100%;max-width:1100px;font-variant-numeric:tabular-nums;font-size:13px;margin-top:6px}' +
+        '.za-table th,.za-table td{padding:5px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap;vertical-align:top;font-weight:400}' +
+        '.za-table th:first-child,.za-table td:first-child,.za-table .opt-links{text-align:left} .za-table thead th{font-size:12px;color:var(--muted);font-weight:600}' +
+        '.za-table.opt-markt td.opt-links{white-space:normal;min-width:230px} .za-table tbody th{font-weight:600}' +
+        '.known-row th,.known-row td{font-weight:700} details summary{cursor:pointer;margin-top:4px}' +
+        '.opt-klein{color:var(--muted);font-size:12px} p.opt-klein{margin:2px 0 0}' +
+        '.opt-waarschuwing{border:2px solid #b7791f;border-radius:10px;background:rgba(183,121,31,.10);padding:12px 16px;margin:4px 0 12px;max-width:1100px}' +
+        '.opt-waarschuwing strong{font-size:16px} .opt-waarschuwing p{margin:6px 0 0}' +
+        '.opt-titel{font-size:14px;margin:22px 0 4px;color:var(--ink)}' +
+        '.opt-legenda{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--muted);margin:2px 0 4px}' +
+        '.opt-legenda span{display:inline-flex;align-items:center;gap:6px} .opt-legenda i{display:inline-block;width:14px;height:10px;border-radius:2px}' +
+        '.opt-legenda i[class^="opt-sw-"]{height:0;border-radius:0;border-top:2px solid var(--plan)}' +
+        '.opt-legenda i.opt-sw-echt{border-top:2px dashed var(--echt)} .opt-legenda i.opt-sw-pout{border-top-style:dotted} .opt-legenda i.opt-sw-min{border-top:1px dashed var(--muted)}' +
+        '.opt-legenda i.opt-sw-poi{border-top-color:var(--onb)} .opt-legenda i.opt-sw-poe{border-top:2px dotted var(--onb)}' +
+        'i.opt-g-laden{background:var(--laden)} i.opt-g-ontladen{background:var(--ontladen)} i.opt-g-accu{background:var(--accu)} i.opt-g-net,i.opt-m-geen{background:var(--net)}' +
+        'i.opt-m-da{background:var(--plan)} i.opt-m-onb{background:var(--onb)} i.opt-m-afrr{background:var(--afrr)}' +
+        'svg.opt-grafiek{display:block;width:100%;max-width:1400px;height:auto;touch-action:pan-y}' +
+        '.opt-as{font-size:11px;fill:var(--muted)} .opt-rooster{stroke:var(--line);stroke-width:1} .opt-nul{stroke:var(--muted);stroke-opacity:.5}' +
+        '.opt-min{stroke:var(--muted);stroke-dasharray:3 3;stroke-width:1}' +
+        '.opt-lijn{fill:none;stroke-width:2;stroke-linejoin:round} .opt-plan{stroke:var(--plan)} .opt-echt{stroke:var(--echt);stroke-dasharray:5 4} .opt-dobbel{stroke:var(--onb)}' +
+        '.opt-legenda i.opt-sw-dobbel{border-top-color:var(--onb)} button[data-opt-gooi]{font:inherit;padding:5px 12px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);cursor:pointer}' +
+        '.opt-pda{stroke:var(--plan)} .opt-pout{stroke:var(--plan);stroke-dasharray:1.5 3;stroke-linecap:round}' +
+        '.opt-poi{stroke:var(--onb)} .opt-poe{stroke:var(--onb);stroke-dasharray:1.5 3;stroke-linecap:round}' +
+        'rect.opt-g-laden{fill:var(--laden)} rect.opt-g-ontladen{fill:var(--ontladen)} rect.opt-g-accu{fill:var(--accu)} rect.opt-g-net,rect.opt-m-geen{fill:var(--net)}' +
+        '.opt-arcering{fill:url(#opt-arc)} .opt-arc-lijn{stroke:var(--paper);stroke-width:1.6} .opt-baan{font-size:12px;font-weight:600;fill:var(--ink)}' +
+        '.opt-legenda i.opt-sw-arc{background:repeating-linear-gradient(45deg,var(--laden) 0 2px,var(--paper) 2px 3.5px)}' +
+        '.opt-sub{font-weight:400;color:var(--muted);padding-left:12px} table.opt-smal{max-width:760px}' +
+        '.opt-da{border-left:3px solid var(--purple);padding:6px 10px;margin:8px 0;max-width:1100px;font-size:13px}' +
+        '.opt-kruis{stroke:var(--ink);stroke-width:1;stroke-opacity:.6;pointer-events:none}' +
+        '.opt-info{position:sticky;bottom:0;background:var(--paper);border-top:1px solid var(--line);margin:10px 0 0;padding:8px 0;font-size:13px;min-height:2.6em}' +
+        'ul.za-plan li{margin:2px 0}' +
+        '</style><div class="wrap"><h1>Beste plan achteraf <span class="za-beta">bèta</span></h1>' +
+        '<p class="sub">Wat had de accu op één dag maximaal kunnen opleveren, en hoeveel daarvan haalde de werkelijke sturing? Dezelfde lading om middernacht, hetzelfde verbruik en dezelfde opwek; ' +
+        'het plan laadt en ontlaadt per kwartier op het beste moment en de beste markt (day-ahead of onbalans), en leeft uit de accu of uit het net op onbalans. <strong>Bèta:</strong> de rekenwijze kan nog veranderen; dezelfde dag kan in een latere versie een andere uitkomst geven.</p><div class="kaart" id="inhoud"></div></div>';
+      document.body.appendChild(root);
+      shadow.addEventListener('change', function (e) { if (e.target.id === 'za-opt-dag') kies(e.target.value); });
+      shadow.addEventListener('click', function (e) {
+        // 7.9: de dobbelsteen opnieuw gooien: een nieuw zaad voor de dag die in beeld is.
+        if (e.target.closest && e.target.closest('button[data-opt-gooi]')) { dobbelZaad[dag] = Math.floor(Math.random() * 4294967296); teken(); return; }
+        var knop = e.target.closest && e.target.closest('button[data-opt-stap]');
+        if (knop && laatste) { var i = laatste.dagen.indexOf(dag) + Number(knop.getAttribute('data-opt-stap')); if (laatste.dagen[i]) kies(laatste.dagen[i]); }
+      });
+      function wijs(e) {
+        var g = e.target.closest && e.target.closest('svg[data-opt-grafiek]');
+        if (!g || !laatste || !laatste.res || !laatste.res.ok) return;
+        var vak = g.getBoundingClientRect(), vb = g.viewBox.baseVal, xv = (e.clientX - vak.left) / vak.width * vb.width;
+        var links = Number(g.getAttribute('data-opt-links')), breed = vb.width - links - Number(g.getAttribute('data-opt-rechts'));
+        var T = laatste.res.kwartieren.length, n = Math.floor((xv - links) / breed * T);
+        if (n < 0 || n >= T) return;
+        var xm = links + breed * (n + 0.5) / T;
+        shadow.querySelectorAll('[data-opt-kruis]').forEach(function (l) { l.setAttribute('x1', xm); l.setAttribute('x2', xm); l.setAttribute('visibility', 'visible'); });
+        var info = shadow.querySelector('[data-opt-info]');
+        if (info) info.textContent = beOptKwartierTekst(laatste.res, n, g.closest('#za-opt-dobbel') ? laatste.dobbel : null);
+      }
+      shadow.addEventListener('pointermove', wijs);
+      shadow.addEventListener('pointerdown', wijs);
+      thema(); document.addEventListener('be-dark-change', thema);
+    }
+    function thema() { if (root) root.toggleAttribute('data-dark', document.documentElement.getAttribute('data-be-dark') === 'aan'); }
+    // Een dag opnieuw kiezen probeert een mislukte dag nog eens.
+    function kies(k) { dag = k; if (haal[k] && haal[k] !== 'bezig') delete haal[k]; if (k === 'nu' && venster.res && !venster.res.ok) { venster.op = 0; venster.tot = 0; venster.poging = 0; venster.keer = 0; } teken(); }
+    function onbalansLees() { try { var o = JSON.parse(localStorage.getItem('be_onbalans_tenergy_v1') || '{}'); return o && typeof o === 'object' ? o : {}; } catch (_) { return {}; } }
+    // Eén dag ophalen; daarna opnieuw tekenen (dat haalt zo nodig de dag op die dan in beeld is).
+    // Een dag die op de pauze van Balans stuit (HTTP 429, be_api_retry_until): na de pauze vanzelf opnieuw. Eerder bleef
+    // de melding staan tot je een andere dag koos en terugkwam (review 22-12-2026).
+    function pauzeer(k, tot) {
+      haal[k] = {reden: 'pauze', tot: tot};
+      setTimeout(function () { if (opened && !document.hidden) teken(); }, Math.max(1000, Math.min(tot - Date.now(), 600000)) + 500);
+    }
+    // Geeft terug of er een verzoek is verstuurd.
+    function haalDag(id, k) {
+      var pauze = Number(localStorage.getItem('be_api_retry_until') || 0);
+      if (Date.now() < pauze) { pauzeer(k, pauze); return false; }
+      bezig = true; haal[k] = 'bezig';
+      // Wisselt de installatie onderweg, dan hoort de afloop niet bij de dagen van de nieuwe (teken leegt haal dan).
+      function zet(stand) { if (haalId !== id) return; if (stand) haal[k] = stand; else delete haal[k]; }
+      var u = new URL('/customer/' + encodeURIComponent(id) + '/results-v2-api/', location.origin);
+      // Zonder btw en leverkosten, zoals Financieel: de prijzen per markt zijn dan kaal (gezien 11-12-2026), ook als
+      // teruglevering vanaf 2027 zonder btw wordt opgegeven.
+      u.search = new URLSearchParams({interval: 'day', period: k, include_vat: '0', include_delivery_cost: '0'});
+      new Promise(function (ok) { setTimeout(ok, Math.max(0, laatsteVerzoek + 1250 - Date.now())); }).then(function () {
+        laatsteVerzoek = Date.now();
+        return binnenTijd(beNativeFetch(u.href, {credentials: 'same-origin', cache: 'no-store'}));
+      }).then(function (res) {
+        if (res.status === 429) {
+          // De pauze geldt ook voor de andere verzoeken van de plugin (be_api_retry_until, zoals beApiFetch).
+          var tot = Date.now() + Math.max(60000, (Number(res.headers.get('Retry-After')) || 0) * 1000);
+          try { localStorage.setItem('be_api_retry_until', String(Math.max(tot, Number(localStorage.getItem('be_api_retry_until') || 0)))); } catch (_) {}
+          if (haalId === id) pauzeer(k, Math.max(tot, Number(localStorage.getItem('be_api_retry_until') || 0))); return null;
+        }
+        // 7.9: een dag die Balans nog niet heeft verwerkt, komt als HTTP 400 met error.code period_not_available
+        // (gezien 21-12-2026 om 13 uur voor de dag ervoor); dat is geen fout van het ophalen.
+        if (!res.ok) {
+          return binnenTijd(res.json()).catch(function () { return null; }).then(function (fout) {
+            zet(fout && fout.error && fout.error.code === 'period_not_available' ? {reden: 'nietverwerkt'} : {reden: 'fout', fout: 'HTTP ' + res.status});
+            return null;
+          });
+        }
+        return binnenTijd(res.json());
+      }).then(function (j) {
+        if (!j) return;
+        var d = beOvKwartierDag(j, k), m = beOptMarkt(j, k);
+        if (!d) { zet({reden: !j.day_detail || !Array.isArray(j.series) || !j.series.length ? 'nietverwerkt' : 'data'}); return; }
+        var waarde = {d: d, m: m, op: Date.now()};
+        if (bePlanSchrijf(id, k, waarde)) delete geheugen[id + ':' + k]; else geheugen[id + ':' + k] = waarde;
+        zet(null);
+      }).catch(function (e) { zet({reden: 'fout', fout: e && e.message || 'geen verbinding'}); }).then(function () { bezig = false; teken(); });
+      return true;
+    }
+    function teken() {
+      if (!opened) return;
+      var id = klant(), body = shadow.getElementById('inhoud'), kwOpen = shadow.getElementById('za-opt-kwartieren');
+      if (!id) { body.innerHTML = '<p class="help">Open eerst een pagina van je installatie, bijvoorbeeld Actueel.</p>'; return; }
+      // De stand van het ophalen geldt per installatie.
+      if (haalId !== id) { haal = {}; haalId = id; }
+      var vandaag = beOvDatum.format(new Date()), dagen = [], plan = bePlanLees(id), fin = beOvKwartierLees(id), prijzen = beOvPrijsLees();
+      for (var n = BE_PLAN_TERUG; n >= 1; n--) dagen.push(beOvAdd(vandaag, -n));
+      // 7.9: achteraan "Afgelopen 24 uur" (uit de metingen; Balans verwerkt een dag pas een dag later). Dat is ook de
+      // standaard: het is er altijd en het is wat de tegel "Gemiste handel" op Actueel toont.
+      dagen.push('nu');
+      if (dagen.indexOf(dag) < 0) dag = 'nu';
+      // De gemeten lading om middernacht, één keer per tien minuten ingelezen.
+      if (!soc.bezig && (soc.id !== id || Date.now() - soc.op > 600000)) {
+        haalSoc(id, dagen.filter(function (k) { return k !== 'nu'; }).map(function (k) { var g = voorlopigeDagGrenzen(k); return g ? g.start : 0; }));
+      }
+      if (dag === 'nu') {
+        var nuTot = beOptVensterEind(Date.now(), onbalansLees()), eigenVenster = venster.id === id;
+        // Andere instellingen, of de capaciteit kwam binnen: opnieuw rekenen uit de metingen die er al zijn.
+        if (eigenVenster && venster.j && (venster.sleutel !== vensterSleutel() || (venster.res && !venster.res.ok && venster.res.reden === 'capaciteit'))) rekenVenster();
+        // Het vorige venster blijft staan tot het nieuwe er is (anders springt de pagina elk kwartier naar "ophalen").
+        var vr = eigenVenster ? venster.res : null, vers = eigenVenster && venster.tot === nuTot;
+        // Opnieuw ophalen bij een nieuw kwartier of een andere installatie, en zolang er iets ontbrak (ook de
+        // kwartierprijzen van Actueel) hooguit eens per minuut; na een mislukte poging eerst een paar keer sneller.
+        var herkans = eigenVenster && venster.keer > 0 && venster.keer <= BE_PLAN_HERKANS;
+        if (!venster.bezig && (!eigenVenster || !vr || venster.poging !== nuTot || ((!vers || !beOptVensterHeel(vr)) && Date.now() - venster.op > (herkans ? BE_PLAN_HERKANS_MS : 60000)))) haalVenster(id);
+        if (vensterMislukt(vr) && herkans) vr = null;
+        if (vr && vr.ok && !vr.volledig) vraagPrijzen(vr.venster.vanaf, dagen.length - 1, dagen.length);
+        toonMet(body, {dag: dag, dagen: dagen, res: vr, reden: 'bezig', fout: venster.fout, tennet: tennetStand(), open: !!(kwOpen && kwOpen.open)});
+        return;
+      }
+      if (haal[dag] && haal[dag].reden === 'pauze' && Date.now() >= haal[dag].tot) delete haal[dag];
+      // Wat niet te bewaren was (volle opslag) staat in het geheugen en is dan nieuwer dan wat er bewaard is.
+      var eigen = geheugen[id + ':' + dag] || plan[dag], res = null, reden = 'data', fout = '';
+      // Opgehaald binnen drie dagen na de dag zelf terwijl Balans de markten nog niet (volledig) opgaf: één keer per
+      // paginalading opnieuw ophalen, op zijn vroegst een uur later. Tot die tijd blijft staan wat er is.
+      if (eigen && (!eigen.m || eigen.m.volledig === false) && eigen.op < eigen.d.t + 4 * 86400000 && Date.now() - eigen.op > 3600000 && !haal[dag] && !bezig && !herhaald[id + ':' + dag]) { if (haalDag(id, dag)) herhaald[id + ':' + dag] = true; }
+      if (!eigen) {
+        if (!haal[dag] && !bezig) haalDag(id, dag);
+        var st = haal[dag];
+        reden = !st || st === 'bezig' ? 'bezig' : st.reden; fout = st && st.fout || '';
+      } else {
+        // De kwartierdata van Financieel hebben de exacte zonopwek uit history_api; die gaan voor.
+        var d = beOvKwartierVol(fin[dag]) && fin[dag].t === eigen.d.t ? fin[dag] : eigen.d;
+        res = beOptDag(dag, d, eigen.m, prijzen[dag], onbalansLees(), beOvSettings, id, teken, soc.id === id ? soc.per[d.t] : null);
+        beOvPrijsVraag('plan', [dag], prijzen);
+        if (res.ok && !res.volledig) vraagPrijzen(d.t, dagen.indexOf(dag), dagen.length);
+      }
+      toonMet(body, {dag: dag, dagen: dagen, res: res, reden: reden, fout: fout, tennet: tennetStand(), open: !!(kwOpen && kwOpen.open)});
+    }
+    function layout() {
+      if (!opened) return;
+      var left = 0, anker = link && link.isConnected ? link : document.querySelector('a[href*="/results"]');
+      var c = anker && anker.closest('nav,aside,.sidebar,.sidenav,#sidebar,.offcanvas,.nav');
+      while (innerWidth >= 768 && c && c !== document.body) { var r = c.getBoundingClientRect(); if (r.width > 80 && r.width < 440 && r.height > 180 && r.left < 120 && r.right < innerWidth * .6) left = Math.max(left, r.right); c = c.parentElement; }
+      root.style.left = Math.round(left) + 'px';
+    }
+    // Het menu-item van de pagina eronder blijft anders paars naast dit item (gemeld 11-12-2026): bij openen de
+    // markering daar weghalen, bij sluiten terugzetten, zoals Financieel doet.
+    var actiefVoor = [];
+    function open() {
+      if (!root) bouw();
+      var was = opened;
+      opened = true; root.hidden = false; teken(); layout();
+      if (location.hash !== HASH) history.pushState(history.state, '', location.pathname + location.search + HASH);
+      if (!was) actiefVoor = Array.from(document.querySelectorAll('a.active')).filter(function (a) { return a !== link && a.closest('nav,aside,.sidebar,.sidenav,#sidebar,.nav'); })
+        .map(function (a) { var oud = a.className; a.className = oud.replace(/\bactive\b/g, '').trim(); return [a, oud]; });
+      if (link) { link.setAttribute('aria-current', 'page'); link.classList.add('active'); }
+    }
+    function close() {
+      if (!opened) return; opened = false; root.hidden = true;
+      if (link) { link.removeAttribute('aria-current'); link.classList.remove('active'); }
+      actiefVoor.forEach(function (p) { if (p[0].isConnected) p[0].className = p[1]; }); actiefVoor = [];
+    }
+    // Direct onder Financieel; de Fact(uur)checker komt daarna.
+    function menu() {
+      if (link && link.isConnected) return;
+      var fin = document.querySelector('a[data-be-financial-link]');
+      if (!fin || !geldigeKlant(KLANT)) return;
+      link = document.createElement('a'); link.href = HASH; link.setAttribute('data-be-plan-link', '');
+      link.className = fin.className.replace(/\bactive\b/g, '').trim();
+      link.style.cssText = 'display:flex;align-items:center;gap:12px;white-space:normal';
+      link.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><rect x="3" y="7" width="15" height="10" rx="2"/><path d="M21 10.5v3"/><path d="m6.5 14 2.5-2.5 2 2 3-3"/></svg><span>Beste plan achteraf</span>';
+      var ico = fin.querySelector('svg'); if (ico) link.querySelector('svg').setAttribute('class', ico.getAttribute('class') || '');
+      link.addEventListener('click', function (e) { e.preventDefault(); open(); });
+      if (fin.parentElement.tagName === 'LI') { var li = document.createElement('li'); li.className = fin.parentElement.className.replace(/\bactive\b/g, '').trim(); li.appendChild(link); fin.parentElement.insertAdjacentElement('afterend', li); }
+      else fin.insertAdjacentElement('afterend', link);
+    }
+    function later() { if (!opened || wacht) return; wacht = setTimeout(function () { wacht = 0; teken(); }, 1500); }
+    document.addEventListener('click', function (e) { var a = e.target.closest && e.target.closest('a[href]'); if (opened && a && a !== link && !root.contains(a) && a.getAttribute('href') !== HASH) close(); }, true);
+    window.addEventListener('hashchange', function () { if (location.hash === HASH) open(); else close(); });
+    window.addEventListener('popstate', function () { if (location.hash === HASH) open(); else close(); });
+    window.addEventListener('resize', layout);
+    // In een verborgen tabblad haalt BEHistorie niets op: bij terugkomst meteen opnieuw kijken.
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden || !opened) return;
+      if (dag === 'nu') { if (beOptVensterHeel(venster.res)) return; if (venster.keer) venster.op = 0; }
+      else if (!(haal[dag] && haal[dag].reden === 'pauze')) return;
+      later();
+    });
+    document.addEventListener('be-epex-historie', later);
+    document.addEventListener('be-financial-settings-update', later);
+    document.addEventListener('be-onbalans-tenergy-update', later);
+    document.addEventListener('be-onbalans-plan-status', later);
+    function start() { menu(); if (location.hash === HASH) open(); setInterval(function () { menu(); layout(); }, 1500); }
+    // De vraag naar verrekenprijzen is tien minuten geldig en werd alleen bij opnieuw tekenen vernieuwd; zonder een
+    // gebeurtenis van buiten verliep hij dan. Daarom elke minuut opnieuw tekenen zolang de dag in beeld onvolledig is.
+    // 7.9: de afgelopen 24 uur schuiven mee: ook dan elke minuut kijken (een nieuw kwartier haalt opnieuw op).
+    setInterval(function () {
+      if (!opened || document.hidden) return;
+      var nieuwKwartier = dag === 'nu' && (venster.tot !== beOptVensterEind(Date.now(), onbalansLees()) || !beOptVensterHeel(venster.res));
+      if (nieuwKwartier || (dag !== 'nu' && laatste && laatste.res && laatste.res.ok && !laatste.res.volledig)) teken();
+    }, 60000);
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+  })();
 
   var contractLaatsteDag = iso(new Date());
   function pols() {
@@ -17166,19 +19189,28 @@ function beFactuurAnalyse(f) {
     if (dagen.length < totDagen) return {onvolledig: totDagen - dagen.length};
     const sum = (k, fn) => dagen.reduce((n, x) => n + (fn ? fn(x) : x[k]), 0);
     const imp = sum('imp'), exp = sum('exp');
+    // 7.9: vanaf 1 januari 2027 wordt niet meer gesaldeerd (Kamerbrief Financiën 7-12-2026, zie beJaarRegels): alleen de
+    // teruglevering tot en met 31-12-2026 telt mee, tegen de afname van diezelfde dagen, zoals beOvCalculate. De afname
+    // vanaf 2027 is volledig belast. Eerder saldeerde het model ook de dagen van 2027 en keurde het een juiste factuur
+    // af (review 22-12-2026). De correctie thuisbatterij staat hier niet in: hoe Balans die op de factuur zet, is nog
+    // niet gezien.
+    const mee = x => x.d < '2027-01-01', pre = dagen.filter(mee), impPre = pre.reduce((n, x) => n + x.imp, 0);
     // Saldering: duurzaam per dag = min(teruglevering, geschatte pv); overig max 5.000 kWh (art. 2.31 Energiewet).
-    const bekend = dagen.filter(x => x.pvBekend), kE = bekend.reduce((n, x) => n + x.exp, 0), kR = bekend.reduce((n, x) => n + Math.min(x.exp, Math.max(0, x.pv)), 0), share = kE > 0 ? kR / kE : 0;
-    dagen.forEach(x => { x.ren = x.pvBekend ? Math.min(x.exp, Math.max(0, x.pv)) : x.exp * share; x.non = x.exp - x.ren; });
+    const bekend = pre.filter(x => x.pvBekend), kE = bekend.reduce((n, x) => n + x.exp, 0), kR = bekend.reduce((n, x) => n + Math.min(x.exp, Math.max(0, x.pv)), 0), share = kE > 0 ? kR / kE : 0;
+    dagen.forEach(x => { x.ren = !mee(x) ? 0 : x.pvBekend ? Math.min(x.exp, Math.max(0, x.pv)) : x.exp * share; x.non = mee(x) ? x.exp - x.ren : 0; });
     const ren = sum('ren'), non = sum('non'), nonMee = Math.min(5000, non), nonF = non > 0 ? nonMee / non : 1;
-    const credit = Math.min(imp, ren + nonMee), belastbaar = imp - credit;
-    // EB tijdsevenredig en per werkelijk verbruik per tariefperiode.
-    const jaren = Object.keys(dpj);
-    const ebTijd = belastbaar * jaren.reduce((n, y) => n + dpj[y] * I.eb(y), 0) / totDagen;
-    const w = {}; let wt = 0; jaren.forEach(y => { const dy = dagen.filter(x => x.d.slice(0, 4) === y); w[y] = Math.max(0, dy.reduce((n, x) => n + x.imp - (x.ren + x.non * nonF), 0)); wt += w[y]; });
-    const werkelijkKwh = {}; jaren.forEach(y => werkelijkKwh[y] = wt > 0 ? belastbaar * w[y] / wt : 0);
+    const credit = Math.min(impPre, ren + nonMee), belastbaar = imp - credit, belastbaarPre = impPre - credit;
+    // EB tijdsevenredig en per werkelijk verbruik per tariefperiode: het gesaldeerde restant over de jaren tot en met
+    // 2026, de afname van elk jaar vanaf 2027 in dat jaar zelf.
+    const jaren = Object.keys(dpj), oud = jaren.filter(y => y < '2027'), dagenOud = oud.reduce((n, y) => n + dpj[y], 0);
+    const impJaar = y => dagen.reduce((n, x) => n + (x.d.slice(0, 4) === y ? x.imp : 0), 0);
+    const tijdKwh = {}; jaren.forEach(y => tijdKwh[y] = y < '2027' ? (dagenOud ? belastbaarPre * dpj[y] / dagenOud : 0) : impJaar(y));
+    const ebTijd = jaren.reduce((n, y) => n + tijdKwh[y] * I.eb(y), 0);
+    const w = {}; let wt = 0; oud.forEach(y => { const dy = dagen.filter(x => x.d.slice(0, 4) === y); w[y] = Math.max(0, dy.reduce((n, x) => n + x.imp - (x.ren + x.non * nonF), 0)); wt += w[y]; });
+    const werkelijkKwh = {}; jaren.forEach(y => werkelijkKwh[y] = y >= '2027' ? impJaar(y) : wt > 0 ? belastbaarPre * w[y] / wt : 0);
     const ebWerk = jaren.reduce((n, y) => n + werkelijkKwh[y] * I.eb(y), 0);
     return {
-      imp, exp, ren, non, nonMee, credit, belastbaar, ebTijd, ebWerk, werkelijkKwh, dpj,
+      imp, exp, ren, non, nonMee, credit, belastbaar, ebTijd, ebWerk, werkelijkKwh, tijdKwh, dpj, na2027: jaren.some(y => y >= '2027'),
       buy: Object.values(ds.maanden).reduce((n, m) => n + m.buy, 0), sell: Object.values(ds.maanden).reduce((n, m) => n + m.sell, 0),
       opslagAf: imp * I.opslag, opslagTerug: exp * I.opslag,
       verm: jaren.reduce((n, y) => n + dpj[y] / jaarDagen(+y) * I.verm(y), 0),
@@ -17203,12 +19235,12 @@ function beFactuurAnalyse(f) {
     if (oa.length || op.length) P.push({naam: 'Inkoopvergoeding Balans', wat: 'Vaste opslag per kWh op afname én teruglevering (contract: € 0,0165 excl. btw).', factuur: r2(som(oa) + som(op)), hoort: M ? r2(M.opslagAf + M.opslagTerug) : null, bron: 'contract × kWh'});
     const eb = heff.flatMap(s => s.regels.filter(ebR)), ebKwh = eb.reduce((n, r) => n + r.aantal, 0), ebEur = r2(eb.reduce((n, r) => n + r.subtotaal, 0));
     if (eb.length) {
-      P.push({naam: 'Salderen (kWh waarover energiebelasting)', wat: 'Afname min teruglevering die mag meetellen: duurzaam onbeperkt, overig max 5.000 kWh, nooit meer dan de afname (art. 50 lid 2 Wbm, art. 2.31 Energiewet).' + (M && !M.onvolledig ? ' Duurzaam ' + kwh(M.ren) + ' kWh, overig ' + kwh(M.non) + ' kWh.' : ''), factuur: ebKwh, hoort: M && !M.onvolledig ? M.belastbaar : null, eenheid: 'kWh'});
+      P.push({naam: 'Salderen (kWh waarover energiebelasting)', wat: 'Afname min teruglevering die mag meetellen: duurzaam onbeperkt, overig max 5.000 kWh, nooit meer dan de afname (art. 50 lid 2 Wbm, art. 2.31 Energiewet).' + (M && !M.onvolledig ? ' Duurzaam ' + kwh(M.ren) + ' kWh, overig ' + kwh(M.non) + ' kWh.' : '') + (M && M.na2027 ? ' Vanaf 1 januari 2027 wordt niet meer gesaldeerd: de afname van 2027 telt volledig. De correctie thuisbatterij is hier niet meegerekend; staat die op je factuur, dan is het aantal kWh daar lager.' : ''), factuur: ebKwh, hoort: M && !M.onvolledig ? M.belastbaar : null, eenheid: 'kWh'});
       const p = {naam: 'Energiebelasting', wat: 'Over ' + kwh(ebKwh) + ' kWh. ' + eb.map(r => kwh(r.aantal) + ' kWh × ' + euro(r.tarief, 5) + ' (' + dNL(r.van) + '–' + dNL(dagVoor(r.tot)) + ')').join('; ') + '.', factuur: ebEur, hoort: M && !M.onvolledig ? r2(M.ebTijd) : null, bron: 'tijdsevenredig'};
       // 7.1: zelfde totaal aan belaste kWh, alleen een andere verdeling over de jaren = toegestane methode.
       if (M && !M.onvolledig && Math.abs(ebKwh - M.belastbaar) <= Math.max(10, M.belastbaar * 0.002) && Math.abs(ebEur - M.ebTijd) > 0.5) {
         const perJaar = {}; eb.forEach(r => { const y = r.van.slice(0, 4); perJaar[y] = (perJaar[y] || 0) + r.aantal; });
-        const tijd = {}; Object.keys(M.dpj).forEach(y => tijd[y] = M.belastbaar * M.dpj[y] / M.totDagen);
+        const tijd = M.tijdKwh;
         const werk = Object.keys(perJaar).every(y => Math.abs(perJaar[y] - (M.werkelijkKwh[y] || 0)) <= 15);
         p.methode = 'Balans verdeelt de belaste kWh anders over de jaren: ' + Object.keys(perJaar).map(y => y + ' ' + kwh(perJaar[y]) + ' kWh').join(', ') + ' (tijdsevenredig: ' + Object.keys(tijd).map(y => y + ' ' + kwh(tijd[y]) + ' kWh').join(', ') + ')' + (werk ? ', gelijk aan het werkelijke netto verbruik per jaar' : '') + '. Het Handboek Milieubelastingen staat verschillende verdelingen toe; tijdsevenredig is bij stroom gebruikelijk.';
       }
@@ -17365,7 +19397,7 @@ function beFactuurAnalyse(f) {
     if (rf) h += '<div class="tabel"><table><thead><tr><th>Regel</th><th>Aantal × tarief</th><th>Berekend</th><th>Factuur</th><th>Verschil</th></tr></thead><tbody>' +
       rf.fouten.map(x => `<tr><td>${esc(x.label)} <small>${dNL(x.van)}</small></td><td>${x.aantal.toLocaleString('nl-NL')} × ${euro(x.tarief, 5)}</td><td>${euro(x.berekend)}</td><td>${euro(x.factuur)}</td><td>${euro(x.factuur - x.berekend)}</td></tr>`).join('') + '</tbody></table></div>';
     h += `<details><summary>Gebruikte regels voor “volgens de regels”</summary><ul class="ctl regels">
-      <li>Salderen over de hele contractperiode, maximaal de afname; duurzaam onbeperkt, overig max 5.000 kWh (art. 50 lid 2 Wbm, art. 2.31 Energiewet). Duurzaam per dag = min(teruglevering, geschatte pv-opwek).</li>
+      <li>Salderen over de contractperiode tot en met 31 december 2026, maximaal de afname van die dagen; duurzaam onbeperkt, overig max 5.000 kWh (art. 50 lid 2 Wbm, art. 2.31 Energiewet). Duurzaam per dag = min(teruglevering, geschatte pv-opwek). Vanaf 1 januari 2027 wordt niet meer gesaldeerd: die afname is volledig belast. De correctie thuisbatterij is niet meegerekend.</li>
       <li>Energiebelasting incl. btw: ${jr.map(y => y + ' ' + euro(I2.eb(y), 5) + '/kWh').join(', ')}; verdeling over jaren tijdsevenredig (Handboek Milieubelastingen 2026, tariefwijziging binnen een verbruiksperiode).</li>
       <li>Belastingvermindering incl. btw: ${jr.map(y => y + ' ' + euro(I2.verm(y)) + '/jaar').join(', ')}, naar dagen.</li>
       <li>Netbeheer: ${jr.map(y => y + ' ' + euro(I2.net(y), 5) + '/dag').join(', ')} (instelling Financieel).</li>
@@ -17385,19 +19417,27 @@ function beFactuurAnalyse(f) {
     while (innerWidth >= 768 && c && c !== document.body) { const r = c.getBoundingClientRect(); if (r.width > 80 && r.width < 440 && r.height > 180 && r.left < 120 && r.right < innerWidth * .6) left = Math.max(left, r.right); c = c.parentElement; }
     root.style.left = Math.round(left) + 'px';
   }
+  // 7.9: het menu-item van de pagina eronder bleef paars naast dit item; bij openen de markering daar weghalen en bij
+  // sluiten terugzetten, zoals Financieel doet.
+  let actiefVoor = [];
   function open() {
     if (!root) bouw();
+    const was = opened;
     opened = true; root.hidden = false; teken(); layout();
     if (location.hash !== HASH) history.pushState(history.state, '', location.pathname + location.search + HASH);
+    if (!was) actiefVoor = [...document.querySelectorAll('a.active')].filter(a => a !== link && a.closest('nav,aside,.sidebar,.sidenav,#sidebar,.nav'))
+      .map(a => { const oud = a.className; a.className = oud.replace(/\bactive\b/g, '').trim(); return [a, oud]; });
     if (link) { link.setAttribute('aria-current', 'page'); link.classList.add('active'); }
   }
   function close() {
     if (!opened) return; opened = false; root.hidden = true;
     if (link) { link.removeAttribute('aria-current'); link.classList.remove('active'); }
+    actiefVoor.forEach(p => { if (p[0].isConnected) p[0].className = p[1]; }); actiefVoor = [];
   }
   function menu() {
     if (link && link.isConnected) return;
-    const fin = document.querySelector('a[data-be-financial-link]');
+    // 7.9: na "Beste plan achteraf" als dat er staat, anders direct na Financieel.
+    const fin = document.querySelector('a[data-be-plan-link]') || document.querySelector('a[data-be-financial-link]');
     const anker = fin || [...document.querySelectorAll('a[href*="/results"]')].find(a => !a.closest('#be-energieoverzicht'));
     if (!anker) return;
     link = document.createElement('a'); link.href = HASH; link.setAttribute('data-be-factuur-link', '');
@@ -17649,20 +19689,24 @@ function beFactuurAnalyse(f) {
       reconstruct(now);
       return added;
     }
-    function displayPrice(value, direction, tariff, settings) {
+    // 7.9: t = begin van het kwartier; settings.jaren geeft per Nederlands kalenderjaar (op 1 januari altijd UTC+1)
+    // de energiebelasting en of er gesaldeerd wordt. Vanaf 2027 teruglevering zonder energiebelasting en btw.
+    function displayPrice(value, direction, tariff, settings, t) {
       if (!tariff?.allin) return value;
       if (!settings || !['btw', 'eb', 'opslag'].every(k => Number.isFinite(settings[k])) ||
           typeof settings.saldeert !== 'boolean') return null;
+      const j = settings.jaren?.[new Date((Number.isFinite(t) ? t : Date.now()) + 3600000).getUTCFullYear()] ||
+        {eb: settings.eb, saldeert: settings.saldeert, btwTerug: true};
       return direction === 'import'
-        ? value * settings.btw + settings.opslag + settings.eb
-        : value * settings.btw - settings.opslag + (settings.saldeert ? settings.eb : 0);
+        ? value * settings.btw + settings.opslag + j.eb
+        : j.btwTerug ? value * settings.btw - settings.opslag + (j.saldeert ? j.eb : 0) : value - settings.opslag / settings.btw;
     }
     function points(direction, tariff, settings) {
       const out = [];
       if (!enabled || !tariff?.aan) return out;
       for (const r of [...bids.values()].sort((a,b) => a.start - b.start)) {
         if (!r[direction]) continue;
-        const y = displayPrice(r[direction].value, direction, tariff, settings);
+        const y = displayPrice(r[direction].value, direction, tariff, settings, r.start);
         if (!Number.isFinite(y)) continue;
         // Explicit gaps: no interpolation or carrying a bid into another quarter.
         const extra = {bidStart: r.start, bidEnd: r.end, observedAt: r[direction].observedAt,estimated:r[direction].estimated===true};
@@ -17711,7 +19755,7 @@ function beFactuurAnalyse(f) {
     }
     function overlaySignature(tariff,settings){
       return JSON.stringify([bidRevision,enabled,tariff?.aan,tariff?.allin,
-        settings?.btw,settings?.eb,settings?.opslag,settings?.saldeert,bidColour('import'),bidColour('export'),window.BETheme?.isDark()]);
+        settings?.btw,settings?.eb,settings?.opslag,settings?.saldeert,JSON.stringify(settings?.jaren),bidColour('import'),bidColour('export'),window.BETheme?.isDark()]);
     }
     const overlaySignatures=new WeakMap();
     function prepareOverlay(chart){
@@ -17845,7 +19889,7 @@ function beFactuurAnalyse(f) {
       const labels = directions.map(direction => {
         const bid = record?.[direction];
         if (bid) {
-          const value = displayPrice(bid.value, direction, tariff, settings);
+          const value = displayPrice(bid.value, direction, tariff, settings, start);
           return direction + ' ' + (Number.isFinite(value) ? (bid.estimated?'~ ':'')+euro(value) + '/kWh' : 'all-in instellingen ontbreken');
         }
         if (record?.states[direction] === 'missing_bid') return direction + ' geen bod';
@@ -18103,14 +20147,24 @@ if(window.__beCoulombPage64)return;window.__beCoulombPage64=true;
     if(p0*p1<0){const f=Math.abs(p0)/(Math.abs(p0)+Math.abs(p1)),a=energy(p0,0,ms*f),b=energy(0,p1,ms*(1-f));return {input:a.input+b.input,output:a.output+b.output};}
     const e=(p0+p1)/2*ms/3600000000;return {input:Math.max(0,-e),output:Math.max(0,e)};
   }
-  function calculate(rows,settings={},manual=[]){
+  // resume={points,gaps,events}: continue after the last of those points instead of starting over. rows must then
+  // already be valid, unique and ascending, and its first resume.points.length entries must be the rows those points
+  // came from, with the same settings and manual anchors. Every point carries the full running state, so the result
+  // equals a calculation from the start (tests/coulomb-incremental.cjs).
+  function calculate(rows,settings={},manual=[],resume=null){
     const c={...defaults,...settings};if(!(c.capacity>0))throw Error('Ongeldige accucapaciteit');
-    rows=[...new Map(rows.filter(valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
+    if(!resume)rows=[...new Map(rows.filter(valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
     const anchors=new Map(manual.filter(a=>Number.isFinite(a.t)&&rawValid(a.soc)).map(a=>[a.t,a]));
     const voltage=c.voltageProfile&&root.BEMeasuredVoltage,ahMode=!!(voltage&&Number.isFinite(c.capacityAh)&&c.capacityAh>0);
     let stored=null,input=0,output=0,inputAh=0,outputAh=0,gaps=0,uncertain=false,lastAnchor=null,lowMode='ready',lowMinimum=null,highMode='ready',highMaximum=null,lastRaw=null;
-    const points=[],events=[];
-    for(let i=0;i<rows.length;i++){
+    let points=[],events=[],first=0;
+    if(resume&&resume.points.length){
+      const p=resume.points[resume.points.length-1];
+      points=resume.points;events=resume.events;gaps=resume.gaps;first=points.length;
+      stored=p.soc;input=p.input;output=p.output;inputAh=p.inputAh;outputAh=p.outputAh;uncertain=p.uncertain;lastAnchor=p.reference;
+      lowMode=p.lowState.mode;lowMinimum=p.lowState.minimum;highMode=p.highState.mode;highMaximum=p.highState.maximum;lastRaw=p.boundaryState.lastRaw;
+    }
+    for(let i=first;i<rows.length;i++){
       const r=rows[i],prev=rows[i-1],raw=rawValid(r[1])?r[1]:null;let gap=false,change=null;
       if(prev){
         const dt=r[0]-prev[0];
@@ -18801,7 +20855,7 @@ if(window.__beCoulombPage64)return;window.__beCoulombPage64=true;
     req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error("Lokale historie geblokkeerd"));
   });}
   // Merge in one read/write transaction: simultaneous dashboard tabs cannot overwrite observations.
-  const sameRows=(a,b)=>a===b||(a.length===b.length&&a.every((r,i)=>Array.isArray(r)&&Array.isArray(b[i])&&r.length===b[i].length&&r.every((v,k)=>Object.is(v,b[i][k]))));
+  const sameRows=(a,b)=>a===b||(a.length===b.length&&a.every((r,i)=>r===b[i]||(Array.isArray(r)&&Array.isArray(b[i])&&r.length===b[i].length&&r.every((v,k)=>Object.is(v,b[i][k])))));
   const sameManual=(a,b)=>a===b||JSON.stringify(a)===JSON.stringify(b);
   function containsRows(rows,incoming){
     return incoming.every(r=>{
@@ -18815,19 +20869,58 @@ if(window.__beCoulombPage64)return;window.__beCoulombPage64=true;
     if(!changed){rows=record.rows;manual=record.manual;}
     record={...old,rows,manual};if(changed)recordVersion++;
   }
-  function persist(incoming=[],anchor=null){return new Promise((resolve,reject)=>{
+  // 7.9: every poll used to read, merge and rewrite the whole record, and recalculate it from the start. With 30
+  // days of 5 s samples (measured 22-12-2026: 421,616 rows, 9.7 MB) that blocked the page for 0.5 to 1.3 s every
+  // 15 s. Now a poll merges in memory, and IndexedDB is written at most once per STORE_MS, when the tab is hidden
+  // and for a manual anchor. Samples that were not written yet are fetched again after a reload: the source keeps
+  // a day, and a poll starts five minutes before the last stored sample.
+  const STORE_MS=600000;let storedAt=0,unsaved=false;
+  const sameRow=(a,b)=>a===b||(a.length===b.length&&a.every((v,k)=>Object.is(v,b[k])));
+  // record.rows is always valid, unique and ascending (it only comes from the merges below): rebuild only the part
+  // from the first incoming timestamp. Same outcome as merging everything through a Map.
+  function mergeTail(rows,incoming){
+    if(!incoming.length||containsRows(rows,incoming))return rows;
+    const from=incoming.reduce((m,r)=>Math.min(m,r[0]),Infinity);
+    let lo=0,hi=rows.length;
+    while(lo<hi){const mid=(lo+hi)>>1;if(rows[mid][0]<from)lo=mid+1;else hi=mid;}
+    return rows.slice(0,lo).concat([...new Map([...rows.slice(lo),...incoming].map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]));
+  }
+  // Two ascending lists in one pass. On the same timestamp the row in memory wins: it holds what the polls since
+  // the last write brought, corrections included (before 7.9 those came in with the same call and won as incoming).
+  // Returns null when a list is not valid, unique and ascending: the caller then sorts.
+  function mergeSorted(mine,stored){
+    try{
+      const out=[];let i=0,j=0,last=-Infinity;
+      while(i<mine.length||j<stored.length){
+        const x=mine[i],y=stored[j];let r;
+        if(j>=stored.length||(i<mine.length&&x[0]<y[0])){r=x;i++;}
+        else if(i>=mine.length||y[0]<x[0]){r=y;j++;}
+        else{r=x;i++;j++;}
+        if(!core.valid(r)||!(r[0]>last))return null;
+        last=r[0];out.push(r);
+      }
+      return out;
+    }catch{return null;}
+  }
+  function persist(incoming=[],anchor=null,force=false){return new Promise((resolve,reject)=>{
     incoming=incoming.filter(core.valid);
-    if(!db){
-      const rows=containsRows(record.rows,incoming)?record.rows:[...new Map([...record.rows,...incoming].filter(core.valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
+    if(!db||(!force&&!anchor&&Date.now()-storedAt<STORE_MS)){
+      const rows=mergeTail(record.rows,incoming);
       const manual=anchor?[...record.manual.filter(a=>a.t!==anchor.t),anchor]:record.manual;
+      if(db&&rows!==record.rows)unsaved=true;
       useRecord(record,rows,manual);resolve();return;
     }
+    const before=storedAt;storedAt=Date.now();
     const tx=db.transaction('installations','readwrite'),store=tx.objectStore('installations'),req=store.get(id);
     req.onsuccess=()=>{
       try {
         const old=req.result||{rows:[],manual:[]};
         const unchanged=sameRows(record.rows,old.rows||[])&&sameManual(record.manual,old.manual||[]);
-        let rows=unchanged&&containsRows(record.rows,incoming)?record.rows:[...new Map([...record.rows,...(old.rows||[]),...incoming].filter(core.valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
+        let rows=record.rows;
+        if(!(unchanged&&containsRows(record.rows,incoming))){
+          const both=mergeSorted(record.rows,old.rows||[]);
+          rows=both?mergeTail(both,incoming):[...new Map([...(old.rows||[]),...record.rows,...incoming].filter(core.valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
+        }
         let manual=unchanged?record.manual:[...new Map([...record.manual,...(old.manual||[])].map(a=>[a.t,a])).values()];
         if(anchor)manual=[...manual.filter(a=>a.t!==anchor.t),anchor];
         // Preserve the integrated state when old observations are removed.
@@ -18848,8 +20941,12 @@ if(window.__beCoulombPage64)return;window.__beCoulombPage64=true;
         if(changed)store.put(record,id);
       }catch(e){reject(e);tx.abort();}
     };
-    tx.oncomplete=()=>resolve();tx.onerror=tx.onabort=()=>reject(tx.error||Error('Transactie afgebroken'));
+    tx.oncomplete=()=>{unsaved=false;resolve();};tx.onerror=tx.onabort=()=>{storedAt=before;reject(tx.error||Error('Transactie afgebroken'));};
   });}
+  // 7.9: a poll appends samples and at most replaces the last few. compute() then continues after the last point
+  // that still stands (core.calculate with resume) instead of walking through all rows again; the rows, the
+  // settings and the manual anchors up to that point must be the ones of the previous calculation.
+  let computedRows=null,computedManual='';
   async function request(url){
     const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),12000);
     try{const r=await fetch(url,{credentials:'same-origin',cache:'no-store',signal:ctl.signal});
@@ -18859,7 +20956,20 @@ if(window.__beCoulombPage64)return;window.__beCoulombPage64=true;
   function compute(){
     const c=settings(),signature=JSON.stringify(c);
     if(computedVersion===recordVersion&&computedSettings===signature)return;
-    result=c.capacity>0?core.calculate(record.rows,c,record.manual):null;
+    const rows=record.rows,manualKey=JSON.stringify(record.manual);
+    let next=null;
+    if(c.capacity>0&&result&&computedRows&&computedSettings===signature&&computedManual===manualKey&&Array.isArray(result.points)&&Array.isArray(result.events)&&result.points.length===computedRows.length){
+      // k = how many leading rows are the same as last time.
+      const n=Math.min(rows.length,computedRows.length);let k=0;
+      while(k<n&&sameRow(rows[k],computedRows[k]))k++;
+      if(k>0&&result.points[k-1].t===rows[k-1][0]){
+        const t=rows[k-1][0];let gaps=result.gaps;
+        for(let i=k;i<result.points.length;i++)if(result.points[i].gap)gaps--;
+        next=core.calculate(rows,c,record.manual,{points:result.points.slice(0,k),gaps,events:result.events.filter(e=>e.t<=t)});
+      }
+    }
+    result=c.capacity>0?next||core.calculate(rows,c,record.manual):null;
+    computedRows=result&&Array.isArray(result.points)&&result.points.length===rows.length?rows:null;computedManual=manualKey;
     computedVersion=recordVersion;computedSettings=signature;resultVersion++;
   }
   async function poll(){
@@ -19324,7 +21434,12 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:#5a5561;--be-cap-surface:rg
   catch(e){storageError='Lokale opslag niet beschikbaar: '+e.message;}
   finally{clearTimeout(storageTimer);started=true;compute();await poll();}
   setInterval(()=>{if(Date.now()-lastFetch>14000)poll();},15000);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
+  // What the polls merged in memory since the last write (see persist): written when the tab is hidden, at most
+  // once a minute (switching tabs back and forth would otherwise rewrite the record each time), and when the page
+  // is left.
+  function store(leaving){if(unsaved&&db&&(leaving===true||Date.now()-storedAt>=60000))persist([],null,true).catch(()=>{});}
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();else store();});
+  window.addEventListener('pagehide',()=>store(true));
   window.addEventListener('storage',e=>{if(e.key===key){try{cfg=JSON.parse(e.newValue||'{}');compute();render();}catch{}}});
 })();
 

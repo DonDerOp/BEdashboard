@@ -55,14 +55,24 @@
     if(p0*p1<0){const f=Math.abs(p0)/(Math.abs(p0)+Math.abs(p1)),a=energy(p0,0,ms*f),b=energy(0,p1,ms*(1-f));return {input:a.input+b.input,output:a.output+b.output};}
     const e=(p0+p1)/2*ms/3600000000;return {input:Math.max(0,-e),output:Math.max(0,e)};
   }
-  function calculate(rows,settings={},manual=[]){
+  // resume={points,gaps,events}: continue after the last of those points instead of starting over. rows must then
+  // already be valid, unique and ascending, and its first resume.points.length entries must be the rows those points
+  // came from, with the same settings and manual anchors. Every point carries the full running state, so the result
+  // equals a calculation from the start (tests/coulomb-incremental.cjs).
+  function calculate(rows,settings={},manual=[],resume=null){
     const c={...defaults,...settings};if(!(c.capacity>0))throw Error('Ongeldige accucapaciteit');
-    rows=[...new Map(rows.filter(valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
+    if(!resume)rows=[...new Map(rows.filter(valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
     const anchors=new Map(manual.filter(a=>Number.isFinite(a.t)&&rawValid(a.soc)).map(a=>[a.t,a]));
     const voltage=c.voltageProfile&&root.BEMeasuredVoltage,ahMode=!!(voltage&&Number.isFinite(c.capacityAh)&&c.capacityAh>0);
     let stored=null,input=0,output=0,inputAh=0,outputAh=0,gaps=0,uncertain=false,lastAnchor=null,lowMode='ready',lowMinimum=null,highMode='ready',highMaximum=null,lastRaw=null;
-    const points=[],events=[];
-    for(let i=0;i<rows.length;i++){
+    let points=[],events=[],first=0;
+    if(resume&&resume.points.length){
+      const p=resume.points[resume.points.length-1];
+      points=resume.points;events=resume.events;gaps=resume.gaps;first=points.length;
+      stored=p.soc;input=p.input;output=p.output;inputAh=p.inputAh;outputAh=p.outputAh;uncertain=p.uncertain;lastAnchor=p.reference;
+      lowMode=p.lowState.mode;lowMinimum=p.lowState.minimum;highMode=p.highState.mode;highMaximum=p.highState.maximum;lastRaw=p.boundaryState.lastRaw;
+    }
+    for(let i=first;i<rows.length;i++){
       const r=rows[i],prev=rows[i-1],raw=rawValid(r[1])?r[1]:null;let gap=false,change=null;
       if(prev){
         const dt=r[0]-prev[0];
@@ -753,7 +763,7 @@
     req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error("Lokale historie geblokkeerd"));
   });}
   // Merge in one read/write transaction: simultaneous dashboard tabs cannot overwrite observations.
-  const sameRows=(a,b)=>a===b||(a.length===b.length&&a.every((r,i)=>Array.isArray(r)&&Array.isArray(b[i])&&r.length===b[i].length&&r.every((v,k)=>Object.is(v,b[i][k]))));
+  const sameRows=(a,b)=>a===b||(a.length===b.length&&a.every((r,i)=>r===b[i]||(Array.isArray(r)&&Array.isArray(b[i])&&r.length===b[i].length&&r.every((v,k)=>Object.is(v,b[i][k])))));
   const sameManual=(a,b)=>a===b||JSON.stringify(a)===JSON.stringify(b);
   function containsRows(rows,incoming){
     return incoming.every(r=>{
@@ -767,19 +777,58 @@
     if(!changed){rows=record.rows;manual=record.manual;}
     record={...old,rows,manual};if(changed)recordVersion++;
   }
-  function persist(incoming=[],anchor=null){return new Promise((resolve,reject)=>{
+  // 7.9: every poll used to read, merge and rewrite the whole record, and recalculate it from the start. With 30
+  // days of 5 s samples (measured 22-12-2026: 421,616 rows, 9.7 MB) that blocked the page for 0.5 to 1.3 s every
+  // 15 s. Now a poll merges in memory, and IndexedDB is written at most once per STORE_MS, when the tab is hidden
+  // and for a manual anchor. Samples that were not written yet are fetched again after a reload: the source keeps
+  // a day, and a poll starts five minutes before the last stored sample.
+  const STORE_MS=600000;let storedAt=0,unsaved=false;
+  const sameRow=(a,b)=>a===b||(a.length===b.length&&a.every((v,k)=>Object.is(v,b[k])));
+  // record.rows is always valid, unique and ascending (it only comes from the merges below): rebuild only the part
+  // from the first incoming timestamp. Same outcome as merging everything through a Map.
+  function mergeTail(rows,incoming){
+    if(!incoming.length||containsRows(rows,incoming))return rows;
+    const from=incoming.reduce((m,r)=>Math.min(m,r[0]),Infinity);
+    let lo=0,hi=rows.length;
+    while(lo<hi){const mid=(lo+hi)>>1;if(rows[mid][0]<from)lo=mid+1;else hi=mid;}
+    return rows.slice(0,lo).concat([...new Map([...rows.slice(lo),...incoming].map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]));
+  }
+  // Two ascending lists in one pass. On the same timestamp the row in memory wins: it holds what the polls since
+  // the last write brought, corrections included (before 7.9 those came in with the same call and won as incoming).
+  // Returns null when a list is not valid, unique and ascending: the caller then sorts.
+  function mergeSorted(mine,stored){
+    try{
+      const out=[];let i=0,j=0,last=-Infinity;
+      while(i<mine.length||j<stored.length){
+        const x=mine[i],y=stored[j];let r;
+        if(j>=stored.length||(i<mine.length&&x[0]<y[0])){r=x;i++;}
+        else if(i>=mine.length||y[0]<x[0]){r=y;j++;}
+        else{r=x;i++;j++;}
+        if(!core.valid(r)||!(r[0]>last))return null;
+        last=r[0];out.push(r);
+      }
+      return out;
+    }catch{return null;}
+  }
+  function persist(incoming=[],anchor=null,force=false){return new Promise((resolve,reject)=>{
     incoming=incoming.filter(core.valid);
-    if(!db){
-      const rows=containsRows(record.rows,incoming)?record.rows:[...new Map([...record.rows,...incoming].filter(core.valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
+    if(!db||(!force&&!anchor&&Date.now()-storedAt<STORE_MS)){
+      const rows=mergeTail(record.rows,incoming);
       const manual=anchor?[...record.manual.filter(a=>a.t!==anchor.t),anchor]:record.manual;
+      if(db&&rows!==record.rows)unsaved=true;
       useRecord(record,rows,manual);resolve();return;
     }
+    const before=storedAt;storedAt=Date.now();
     const tx=db.transaction('installations','readwrite'),store=tx.objectStore('installations'),req=store.get(id);
     req.onsuccess=()=>{
       try {
         const old=req.result||{rows:[],manual:[]};
         const unchanged=sameRows(record.rows,old.rows||[])&&sameManual(record.manual,old.manual||[]);
-        let rows=unchanged&&containsRows(record.rows,incoming)?record.rows:[...new Map([...record.rows,...(old.rows||[]),...incoming].filter(core.valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
+        let rows=record.rows;
+        if(!(unchanged&&containsRows(record.rows,incoming))){
+          const both=mergeSorted(record.rows,old.rows||[]);
+          rows=both?mergeTail(both,incoming):[...new Map([...(old.rows||[]),...record.rows,...incoming].filter(core.valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
+        }
         let manual=unchanged?record.manual:[...new Map([...record.manual,...(old.manual||[])].map(a=>[a.t,a])).values()];
         if(anchor)manual=[...manual.filter(a=>a.t!==anchor.t),anchor];
         // Preserve the integrated state when old observations are removed.
@@ -800,8 +849,12 @@
         if(changed)store.put(record,id);
       }catch(e){reject(e);tx.abort();}
     };
-    tx.oncomplete=()=>resolve();tx.onerror=tx.onabort=()=>reject(tx.error||Error('Transactie afgebroken'));
+    tx.oncomplete=()=>{unsaved=false;resolve();};tx.onerror=tx.onabort=()=>{storedAt=before;reject(tx.error||Error('Transactie afgebroken'));};
   });}
+  // 7.9: a poll appends samples and at most replaces the last few. compute() then continues after the last point
+  // that still stands (core.calculate with resume) instead of walking through all rows again; the rows, the
+  // settings and the manual anchors up to that point must be the ones of the previous calculation.
+  let computedRows=null,computedManual='';
   async function request(url){
     const ctl=new AbortController(),timer=setTimeout(()=>ctl.abort(),12000);
     try{const r=await fetch(url,{credentials:'same-origin',cache:'no-store',signal:ctl.signal});
@@ -811,7 +864,20 @@
   function compute(){
     const c=settings(),signature=JSON.stringify(c);
     if(computedVersion===recordVersion&&computedSettings===signature)return;
-    result=c.capacity>0?core.calculate(record.rows,c,record.manual):null;
+    const rows=record.rows,manualKey=JSON.stringify(record.manual);
+    let next=null;
+    if(c.capacity>0&&result&&computedRows&&computedSettings===signature&&computedManual===manualKey&&Array.isArray(result.points)&&Array.isArray(result.events)&&result.points.length===computedRows.length){
+      // k = how many leading rows are the same as last time.
+      const n=Math.min(rows.length,computedRows.length);let k=0;
+      while(k<n&&sameRow(rows[k],computedRows[k]))k++;
+      if(k>0&&result.points[k-1].t===rows[k-1][0]){
+        const t=rows[k-1][0];let gaps=result.gaps;
+        for(let i=k;i<result.points.length;i++)if(result.points[i].gap)gaps--;
+        next=core.calculate(rows,c,record.manual,{points:result.points.slice(0,k),gaps,events:result.events.filter(e=>e.t<=t)});
+      }
+    }
+    result=c.capacity>0?next||core.calculate(rows,c,record.manual):null;
+    computedRows=result&&Array.isArray(result.points)&&result.points.length===rows.length?rows:null;computedManual=manualKey;
     computedVersion=recordVersion;computedSettings=signature;resultVersion++;
   }
   async function poll(){
@@ -1276,6 +1342,11 @@ html[data-be-dark="aan"] .be-own-soc{--be-cap-border:#5a5561;--be-cap-surface:rg
   catch(e){storageError='Lokale opslag niet beschikbaar: '+e.message;}
   finally{clearTimeout(storageTimer);started=true;compute();await poll();}
   setInterval(()=>{if(Date.now()-lastFetch>14000)poll();},15000);
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();});
+  // What the polls merged in memory since the last write (see persist): written when the tab is hidden, at most
+  // once a minute (switching tabs back and forth would otherwise rewrite the record each time), and when the page
+  // is left.
+  function store(leaving){if(unsaved&&db&&(leaving===true||Date.now()-storedAt>=60000))persist([],null,true).catch(()=>{});}
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll();else store();});
+  window.addEventListener('pagehide',()=>store(true));
   window.addEventListener('storage',e=>{if(e.key===key){try{cfg=JSON.parse(e.newValue||'{}');compute();render();}catch{}}});
 })();

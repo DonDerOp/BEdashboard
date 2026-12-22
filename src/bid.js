@@ -220,20 +220,24 @@
       reconstruct(now);
       return added;
     }
-    function displayPrice(value, direction, tariff, settings) {
+    // 7.9: t = begin van het kwartier; settings.jaren geeft per Nederlands kalenderjaar (op 1 januari altijd UTC+1)
+    // de energiebelasting en of er gesaldeerd wordt. Vanaf 2027 teruglevering zonder energiebelasting en btw.
+    function displayPrice(value, direction, tariff, settings, t) {
       if (!tariff?.allin) return value;
       if (!settings || !['btw', 'eb', 'opslag'].every(k => Number.isFinite(settings[k])) ||
           typeof settings.saldeert !== 'boolean') return null;
+      const j = settings.jaren?.[new Date((Number.isFinite(t) ? t : Date.now()) + 3600000).getUTCFullYear()] ||
+        {eb: settings.eb, saldeert: settings.saldeert, btwTerug: true};
       return direction === 'import'
-        ? value * settings.btw + settings.opslag + settings.eb
-        : value * settings.btw - settings.opslag + (settings.saldeert ? settings.eb : 0);
+        ? value * settings.btw + settings.opslag + j.eb
+        : j.btwTerug ? value * settings.btw - settings.opslag + (j.saldeert ? j.eb : 0) : value - settings.opslag / settings.btw;
     }
     function points(direction, tariff, settings) {
       const out = [];
       if (!enabled || !tariff?.aan) return out;
       for (const r of [...bids.values()].sort((a,b) => a.start - b.start)) {
         if (!r[direction]) continue;
-        const y = displayPrice(r[direction].value, direction, tariff, settings);
+        const y = displayPrice(r[direction].value, direction, tariff, settings, r.start);
         if (!Number.isFinite(y)) continue;
         // Explicit gaps: no interpolation or carrying a bid into another quarter.
         const extra = {bidStart: r.start, bidEnd: r.end, observedAt: r[direction].observedAt,estimated:r[direction].estimated===true};
@@ -282,7 +286,7 @@
     }
     function overlaySignature(tariff,settings){
       return JSON.stringify([bidRevision,enabled,tariff?.aan,tariff?.allin,
-        settings?.btw,settings?.eb,settings?.opslag,settings?.saldeert,bidColour('import'),bidColour('export'),window.BETheme?.isDark()]);
+        settings?.btw,settings?.eb,settings?.opslag,settings?.saldeert,JSON.stringify(settings?.jaren),bidColour('import'),bidColour('export'),window.BETheme?.isDark()]);
     }
     const overlaySignatures=new WeakMap();
     function prepareOverlay(chart){
@@ -416,7 +420,7 @@
       const labels = directions.map(direction => {
         const bid = record?.[direction];
         if (bid) {
-          const value = displayPrice(bid.value, direction, tariff, settings);
+          const value = displayPrice(bid.value, direction, tariff, settings, start);
           return direction + ' ' + (Number.isFinite(value) ? (bid.estimated?'~ ':'')+euro(value) + '/kWh' : 'all-in instellingen ontbreken');
         }
         if (record?.states[direction] === 'missing_bid') return direction + ' geen bod';

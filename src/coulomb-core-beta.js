@@ -8,14 +8,24 @@
     if(p0*p1<0){const f=Math.abs(p0)/(Math.abs(p0)+Math.abs(p1)),a=energy(p0,0,ms*f),b=energy(0,p1,ms*(1-f));return {input:a.input+b.input,output:a.output+b.output};}
     const e=(p0+p1)/2*ms/3600000000;return {input:Math.max(0,-e),output:Math.max(0,e)};
   }
-  function calculate(rows,settings={},manual=[]){
+  // resume={points,gaps,events}: continue after the last of those points instead of starting over. rows must then
+  // already be valid, unique and ascending, and its first resume.points.length entries must be the rows those points
+  // came from, with the same settings and manual anchors. Every point carries the full running state, so the result
+  // equals a calculation from the start (tests/coulomb-incremental.cjs).
+  function calculate(rows,settings={},manual=[],resume=null){
     const c={...defaults,...settings};if(!(c.capacity>0))throw Error('Ongeldige accucapaciteit');
-    rows=[...new Map(rows.filter(valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
+    if(!resume)rows=[...new Map(rows.filter(valid).map(r=>[r[0],r])).values()].sort((a,b)=>a[0]-b[0]);
     const anchors=new Map(manual.filter(a=>Number.isFinite(a.t)&&rawValid(a.soc)).map(a=>[a.t,a]));
     const voltage=c.voltageProfile&&root.BEMeasuredVoltage,ahMode=!!(voltage&&Number.isFinite(c.capacityAh)&&c.capacityAh>0);
     let stored=null,input=0,output=0,inputAh=0,outputAh=0,gaps=0,uncertain=false,lastAnchor=null,lowMode='ready',lowMinimum=null,highMode='ready',highMaximum=null,lastRaw=null;
-    const points=[],events=[];
-    for(let i=0;i<rows.length;i++){
+    let points=[],events=[],first=0;
+    if(resume&&resume.points.length){
+      const p=resume.points[resume.points.length-1];
+      points=resume.points;events=resume.events;gaps=resume.gaps;first=points.length;
+      stored=p.soc;input=p.input;output=p.output;inputAh=p.inputAh;outputAh=p.outputAh;uncertain=p.uncertain;lastAnchor=p.reference;
+      lowMode=p.lowState.mode;lowMinimum=p.lowState.minimum;highMode=p.highState.mode;highMaximum=p.highState.maximum;lastRaw=p.boundaryState.lastRaw;
+    }
+    for(let i=first;i<rows.length;i++){
       const r=rows[i],prev=rows[i-1],raw=rawValid(r[1])?r[1]:null;let gap=false,change=null;
       if(prev){
         const dt=r[0]-prev[0];
