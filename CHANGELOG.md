@@ -1,5 +1,19 @@
 # Changelog
 
+## 7.9 — 31 december 2026
+
+- Klaar voor 1 januari 2027. Vanaf die dag rekent de plugin vanzelf zonder saldering: teruglevering zonder energiebelasting en zonder btw. Elk kwartier volgt de regels van zijn eigen jaar, ook rond de jaarwisseling.
+- Correctie thuisbatterij vanaf 2027: over stroom uit het net die via de accu weer wordt teruggeleverd, vervalt de energiebelasting. Uit te zetten bij "Tarieven en verliezen".
+- Nieuw (bèta): pagina "Beste plan achteraf", in het menu onder Financieel. Hoeveel had de accu maximaal kunnen opleveren, en hoeveel haalde de werkelijke sturing? Voor de afgelopen 24 uur en voor elke dag van de laatste maand. Vanaf 2027 kan het maximum wat te laag uitvallen; dat staat er dan bij.
+- Nieuw op die pagina: de dobbelsteen-EMS. Wat had een accu gedaan die elk kwartier een dobbelsteen gooit?
+- Nieuwe tegels bij "Prijzen afgelopen 24 uur": "Gemiste handel" (wat er met perfecte kennis vooraf meer te halen was) en "Opslag Balans" (de € 0,02 per kWh).
+- "Verliezen" telt nu laden, ontladen en het eigen verbruik van de omvormer apart. Het bedrag kan daardoor anders zijn dan in 7.8.
+- "Spread voor quitte" rekent altijd all-in, zodat kaal en all-in hetzelfde oordeel geven.
+- "Met of zonder accu" vergelijkt met wat een vast contract kostte toen jouw contractjaar begon (mediaan van de ACM), voor één en voor twee jaar vast. Een eigen ingevuld tarief blijft staan.
+- De Fact(uur)checker saldeert vanaf 1 januari 2027 niet meer; de correctie thuisbatterij rekent hij nog niet mee.
+- Sneller: tegels staan er meteen bij het openen, en de pagina hapert niet meer door de Coulombtelling.
+- Herlaad na het bijwerken alle open dashboard-tabbladen.
+
 ## 7.8 — 17 december 2026
 
 - Reparatie na de wijziging van Balans op 16 december 2026. Balans staat op de meetgegevens nog maar ongeveer drie aanvragen per minuut toe, over alle tabbladen samen. De plugin vroeg ze vaker op, waardoor de vermogensgrafiek, de dagtotalen, "Resultaat vandaag", de Coulombtelling, de prijslabels en de voorspelling leeg bleven. De plugin leest nu de antwoorden van het dashboard zelf mee, bewaart de metingen in de browser en vraagt alleen nog zelf iets op als dat nodig is.
