@@ -15,8 +15,12 @@
     if(keys.length!==2||!keys.includes('date_from')||!keys.includes('date_to'))throw Error('Invalid range');
     function date(name){const m=url.searchParams.get(name)?.match(/^(\d{2})-(\d{2})-(\d{4}) (\d{2}):(\d{2}):(\d{2})$/);if(!m)throw Error('Invalid range');return Date.UTC(+m[3],+m[2]-1,+m[1],+m[4],+m[5],+m[6]);}
     const from=date('date_from'),to=date('date_to');
-    if(!(to>from&&to-from<=(channel==='mol'?3600000:86400000)))throw Error('Invalid range');
-    if(channel==='settlement'&&(from%900000||to%900000||to>Date.now()))throw Error('Invalid range');
+    // 7.9: verrekenprijzen tot 28 dagen per aanvraag. "Beste plan achteraf" vraagt 27 dagen (PLAN_DAGEN in
+    // afrr-market.js) en settlementPath legt daar een uur omheen; met 24 uur als grens kwam die aanvraag in de
+    // extensie nooit bij TenneT aan. Om dezelfde marge mag het eind een uur voorbij nu liggen: de gewone aanvraag
+    // voor een kwartier dat net voorbij is, werd anders ook geweigerd.
+    if(!(to>from&&to-from<=(channel==='mol'?3600000:28*86400000)))throw Error('Invalid range');
+    if(channel==='settlement'&&(from%900000||to%900000||to>Date.now()+3600000))throw Error('Invalid range');
     return {url,channel};
   }
   chrome.runtime.onMessage.addListener((message,sender,reply)=>{

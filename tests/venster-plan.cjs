@@ -129,8 +129,18 @@ assert.equal(c.beOptVenster(metingen(null, OJ - T * K - 10 * MIN, OJ + 10 * MIN)
 assert.equal(c.beOptVenster(metingen(null, OJ - 10 * MIN, OJ + T * K + 10 * MIN), OJ, OJ + T * K, opties({ da: () => 0.2, onbalans: {}, rijen: null })).jaar, '2027');
 // Onbalansprijzen die ontbreken of nog voorlopig zijn: wel een uitkomst, maar niet volledig.
 const gat = Object.assign({}, onbalans); delete gat[VAN + 5 * K]; gat[VAN + 6 * K] = { ki: 0.1, ke: 0.1, klaar: false }; gat[VAN + 7 * K] = { ki: 99, ke: 0.1, klaar: true };
+const gatOnbalans = gat;   // verderop heet in een blok iets anders ook gat
 r = c.beOptVenster(metingen(), VAN, TOT, opties({ onbalans: gat }));
 assert.equal(r.ok, true); assert.equal(r.volledig, false); assert.equal(r.prijsMis, 3, 'geen prijs, een voorlopige en een onmogelijke');
+// De tegel (alleenHeel) zoekt dan niet: zelfde melding, zonder plan. Zonder capaciteit blijft de reden 'capaciteit'.
+{
+  const kort = c.beOptVenster(metingen(), VAN, TOT, opties({ onbalans: gat, alleenHeel: true }));
+  assert.deepEqual(JSON.parse(JSON.stringify(kort)), { ok: false, reden: 'onbalans', prijsMis: 3, aantal: T, venster: { vanaf: VAN, tot: TOT } });
+  assert.equal(c.beDagTegelsGemist(kort).uitleg, c.beDagTegelsGemist(r).uitleg); assert.equal(c.beDagTegelsGemist(kort).waarde, '—');
+  assert(c.beDagTegelsGemist(kort).uitleg.includes('van 3 van de 96 kwartieren ontbreekt de onbalansprijs'));
+  assert.equal(c.beOptVenster(metingen(), VAN, TOT, opties({ alleenHeel: true })).volledig, true, 'met alle prijzen gewoon het plan');
+  assert.equal(c.beOptVenster(metingen(), VAN, TOT, opties({ onbalans: gat, alleenHeel: true, st: st({ accuKwh: 0 }) })).reden, 'capaciteit');
+}
 // Zonder verbruiksmeting: netmeter − accu ('net'), en zon terugregelen kan dan niet.
 r = c.beOptVenster(metingen().map(m => ({ t: m.t, s: m.s, po: m.po, bo: m.bo })), VAN, TOT, opties());
 assert.equal(r.ok, true); assert.equal(r.meting, 'net'); r.kwartieren.forEach(k => bijna(k.huis, 0.25, 'net: zelfde huis', 1e-6));
@@ -293,7 +303,50 @@ assert.equal(c.beDagTegelsGemist(Object.assign({}, r, { score: null })).klein, '
   Object.assign(D, { plan: null, planKeer: 0, planWacht: false, planSleutel: '', planPoging: 0 }); c.actueelRijen = []; gerekend = 0;
   for (let i = 0; i < 8; i++) { stap(); assert.equal(D.plan, null, 'poging ' + i); klok += 15000; }
   stap(); assert.equal(gerekend, 9); assert(D.plan && D.plan.res.ok && c.beDagTegelsGemist(D.plan.res).uitleg.includes('ontbraken'), 'met de reden in de uitleg');
-  klok += 15000; stap(); assert.equal(gerekend, 9); klok += 50000; stap(); assert.equal(gerekend, 10);
+  // Zonder iets nieuws geen nieuwe zoektocht (onder de regels van 2027 kost die enkele tienden van een seconde);
+  // komt er een meting, een onbalansprijs of een andere accu bij, dan wel.
+  klok += 15000; stap(); assert.equal(gerekend, 9); klok += 50000; stap(); assert.equal(gerekend, 9, 'niets nieuws: niet opnieuw');
+  klok += 61000; c.beDagTegelsPlan({ rows: m.concat([Object.assign({}, m[20])]) }, VAN, TOT, 'test'); assert.equal(gerekend, 10, 'een meting erbij');
+  klok += 61000; c.beDagTegelsPlan({ rows: m.concat([Object.assign({}, m[20])]) }, VAN, TOT, 'test'); assert.equal(gerekend, 10);
+  { const oud = c.beOvSettings; c.beOvSettings = st(); c.beOvSettings.compare.accuKwh = 10; klok += 61000; stap(); assert.equal(gerekend, 11, 'weer zonder die meting'); c.beOvSettings = oud; }
+  // Ontbreekt een onbalansprijs, dan zoekt de tegel niet en meldt hij dat; elke minuut opnieuw kijken kost dan niets.
+  {
+    const heleOpslag = c.localStorage, zoek = c.beOptimaal; let gezocht = 0;
+    c.beOptimaal = function () { gezocht++; return zoek.apply(null, arguments); };
+    c.localStorage = { getItem: k => (k === 'be_onbalans_tenergy_v1' ? JSON.stringify(gatOnbalans) : null), setItem() {} };
+    Object.assign(D, { plan: null, planKeer: 0, planWacht: false, planSleutel: '', planPoging: 0 }); c.actueelRijen = duur;
+    stap(); assert.equal(D.plan.res.reden, 'onbalans'); assert.equal(D.plan.res.prijsMis, 3); assert.equal(gezocht, 0, 'geen zoektocht');
+    klok += 61000; stap(); assert.equal(gezocht, 0);
+    // De prijzen komen: nu wel, en met het volledige plan.
+    c.localStorage = heleOpslag; klok += 61000; stap(); assert.equal(gezocht, 1); assert.equal(c.beOptVensterHeel(D.plan.res), true);
+    // Een volledige uitkomst van het vorige kwartier blijft staan als de laatste onbalansprijs nog mist.
+    const heel = { sleutel: 'x', klant: 'test', instel: JSON.stringify([c.beOvSettings.compare, c.beOvSettings.rates, true]), op: klok, res: goed };
+    c.localStorage = { getItem: k => (k === 'be_onbalans_tenergy_v1' ? JSON.stringify(gatOnbalans) : null), setItem() {} };
+    Object.assign(D, { plan: heel, planKeer: 0, planWacht: false, planSleutel: '', planPoging: 0 }); stap(); assert.equal(D.plan, heel, 'vorige volledige uitkomst blijft');
+    c.localStorage = heleOpslag; c.beOptimaal = zoek; c.actueelRijen = [];
+  }
+  // Wat binnenkomt waar de tegel op wachtte, laat hem meteen opnieuw rekenen.
+  {
+    const echteAccu = c.beOptAccu, melders = [];
+    c.beOptAccu = function (cmpr, id, klaar) { melders.push(klaar); return echteAccu.apply(null, arguments); };
+    Object.assign(D, { plan: null, planKeer: 0, planWacht: false, planSleutel: '', planPoging: 0 }); c.actueelRijen = duur; stap();
+    assert(melders.length >= 2 && melders.every(f => f === c.beDagTegelsPlanOpnieuw), 'elke vraag naar de accu geeft de melder mee: ' + melders.length);
+    c.beOptAccu = echteAccu; c.actueelRijen = [];
+  }
+  Object.assign(D, { planPoging: klok, poging: klok }); c.beDagTegelsPlanOpnieuw(); assert.equal(D.planPoging, 0); assert.equal(D.poging, 0);
+  // Komen de day-ahead-prijzen binnen (be-epex-historie) terwijl de tegel daarop wachtte, dan meteen; anders niet.
+  {
+    let bij = null; const echtDoc = c.document;
+    Object.assign(c, { document: { addEventListener(naam, f) { if (naam === 'be-epex-historie') bij = f; } }, isActueelPagina: () => false, actueelProjectieToon() {} });
+    vm.runInContext(tussen('  var actueelZaPrijs = null, actueelZaVorig = null;', '  function actueelZonderAccu() {'), c);
+    assert.equal(typeof bij, 'function');
+    for (const [res, direct] of [[{ ok: false, reden: 'prijs' }, true], [{ ok: false, reden: 'data' }, false], [{ ok: false, reden: 'onbalans' }, false], [goed, false]]) {
+      Object.assign(D, { plan: { sleutel: 'x', klant: 'test', res }, planPoging: klok, poging: klok }); bij();
+      assert.equal(D.planPoging === 0 && D.poging === 0, direct, JSON.stringify(res).slice(0, 40));
+    }
+    Object.assign(D, { plan: null, planPoging: klok, poging: klok }); bij(); assert.equal(D.planPoging, klok, 'zonder uitkomst niets');
+    c.document = echtDoc;
+  }
   // Een volledige uitkomst van het vorige kwartier blijft staan terwijl er gewacht wordt.
   const vorig = { sleutel: 'x', klant: 'test', instel: '', op: klok, res: goed };
   Object.assign(D, { plan: vorig, planKeer: 0, planWacht: false, planSleutel: '', planPoging: 0 }); stap(); assert.equal(D.plan, vorig);

@@ -52,6 +52,20 @@ assert.equal(j.jaar, '2027'); assert.equal(j.saldeert, false); assert.equal(j.ou
 assert.equal(j.correctie, true, 'de correctie thuisbatterij gaat vanzelf aan'); assert.equal(j.factor, 1.1);
 assert.equal(instel().saldeert, false);
 
+// Op 1 januari 2027 staan er nog kwartieren van 2026 in beeld: de teksten zeggen dat erbij, alleen die dag.
+{
+  vm.runInContext(tussen('  function actueelNootAllin() {', '  var ACTUEEL_NOOT_KAAL ='), c);
+  const D = 86400000, zin = () => c.beJaarWisselTekst(), noot = () => c.actueelNootAllin();
+  nu = NJ - 1; assert.equal(zin(), ''); assert(!noot().includes('1 januari'));
+  nu = NJ; assert(zin().includes('regels van 2026') && zin().startsWith(' De kwartieren'), zin()); assert(noot().includes('niet meer gesaldeerd). De kwartieren van vóór 1 januari tellen met de regels van 2026'), noot());
+  assert(!noot().includes('  '), 'geen dubbele spatie');
+  nu = NJ + D - 1; assert(zin().includes('2026'));
+  nu = NJ + D; assert.equal(zin(), ''); assert(!noot().includes('1 januari'));
+  nu = Date.parse('2028-01-01T00:30:00+01:00'); assert.equal(zin(), '', '2027 en 2028 hebben dezelfde regels');
+  nu = Date.parse('2026-01-01T00:30:00+01:00'); assert.equal(zin(), '');
+  nu = NJ;
+}
+
 // De correctie: stroom uit het net die via de accu weer naar het net gaat, krijgt de energiebelasting terug. Geladen
 // 100 kWh, 85 kWh teruggeleverd uit de accu: 1,1 × 85 = 93,5 kWh. Zon die rechtstreeks het net op gaat, telt niet mee.
 const kw = c.beCorrectieKwartieren([100, 0, 0], [0, 85, 40], [100, 0, 0], [0, 85, 0]);

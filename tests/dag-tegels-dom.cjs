@@ -199,6 +199,10 @@ for (const [naam, T0, jaar] of [['2026', Date.parse('2026-12-15T11:00:00Z'), '20
   assert(tekst.includes('teruglevering min de opslag, zonder btw en energiebelasting'), tekst);
   const g26 = geval(Date.parse('2026-12-15T11:00:00Z')), tekst26 = g26.allin.c.document.getElementById('current-day-prices').querySelector('[data-be-dp-tegel="verlies"]').querySelector('.be-dp-uitleg').textContent;
   assert(tekst26.includes('All-in: incl. btw, opslag van Balans en energiebelasting.'), tekst26);
+  // Op 1 januari 2027 staan er nog kwartieren van 2026 in de 24 uur: de uitleg zegt dat erbij, alleen die dag.
+  const g1 = geval(Date.parse('2026-12-31T11:00:00Z')), tekst1 = g1.allin.c.document.getElementById('current-day-prices').querySelector('[data-be-dp-tegel="verlies"]').querySelector('.be-dp-uitleg').textContent;
+  assert(tekst1.includes('zonder btw en energiebelasting. De kwartieren van vóór 1 januari tellen met de regels van 2026: teruglevering toen nog incl. btw en energiebelasting.'), tekst1);
+  assert(!tekst.includes('1 januari') && !tekst26.includes('1 januari'));
 }
 {
   // Een bewaarde tegel "Gemiste handel" blijft staan en bewaard zolang het verse plan nog niet volledig is (review 22-12-2026).

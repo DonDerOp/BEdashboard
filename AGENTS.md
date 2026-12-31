@@ -239,7 +239,7 @@
   Firefox ≥ 128 has no MV3 service worker; `scripts/firefox-manifest.cjs` derives its manifest
   (`background.scripts`, `browser_specific_settings.gecko`). `extension/firefox/` is generated from
   `extension/chrome/` by `node scripts/release.mjs firefox` (never edit it by hand; a test compares
-  the two), and the release builds `BE_dashboard_<version>_firefox.zip` from it.
+  the two), and the release builds `BE_dashboard_firefox.zip` from it.
   Verified 4-12-2026 as an unpacked extension in Chromium and as a temporary add-on in Firefox 161.
   Signing through addons.mozilla.org has not been done.
 - `scripts/release.mjs` (Node) replaces the former external `release.py`; `sync-extension` applies
@@ -1487,3 +1487,47 @@ Tests added or repaired in the same round (by the reviewers, each shown to fail 
   (`pagehide` does).
 - `tests/afrr-market.cjs` and `tests/afrr-market-dom.mjs` fail on the missing module `fake-indexeddb`, in 7.8 as well;
   the changes to `src/afrr-market.js` are covered by `tests/plan-verrekenprijzen.cjs`.
+
+### Third review, on the day before the year change (31-12-2026, three agents without context)
+
+Hub status version 27. Parts: the year change on the real clock, the upgrade from 7.8 and installations unlike the
+maintainer's, and the extension against the userscript plus the release step. No wrong amount was found at or after
+midnight, the mirrors were equal and a release run in a throwaway worktree produced correct files. Looked up the same
+day: energy tax 2027 € 0.08802 and tax credit € 519.58 excl. VAT match the table in the Ministry of Finance's
+"Eindejaarsbericht 2027"; the decree on the battery correction (Staatscourant 2026, 41157, in force 1-1-2027) names
+no calculation rule, period or loss factor: the supplier proposes a method to the tax office, so `corrFactor` 1.10 and
+the monthly period remain assumptions. Fixed, each with a test that fails when the fix is undone:
+
+- Extension only: `src/afrr-background.js` refused every settlement-price request longer than 24 hours, so the request
+  of "Beste plan achteraf" (27 days) never reached TenneT in Chrome, Edge and Firefox, and each refusal put the shared
+  settlement planner into back-off. The limit is 28 days now, and the end may lie one hour past now (the margin
+  `settlementPath` adds; the regular request for a quarter that just ended was refused too, since 7.2). Not tried in a
+  real browser. Test: `tests/afrr-extension.cjs`, with ranges built by the real `planWens` and `settlementPath`.
+- Tile "Gemiste handel": with the battery correction `beOptimaal` runs twelve searches instead of two (about 0.4 s
+  instead of 0.1 s for 48 kWh / 12 kW in node). The tile no longer searches when an imbalance price is missing
+  (`alleenHeel` in `beOptVenster` returns `reden: 'onbalans'`; same text as before), does not search again for an
+  unfinished plan while measurements, prices and battery are unchanged (`beDagTegelsPlanTeken`), and recalculates at
+  once when the day-ahead prices or Balans' battery figure arrive (`beDagTegelsPlanOpnieuw`; seen live: the tile stayed
+  on "—" for over a minute after nine days without the dashboard). One search per quarter remains.
+- `beOptBalansAccu`: Balans' battery figure is kept in memory for the page load when browser storage is full (it was
+  dropped and not asked again), and a power above 100 kW counts as unknown (a figure in watts made one search take
+  tens of seconds).
+- Texts on 1 January 2027, when quarters of both years are on screen: the tile explanations, the Actueel footnote
+  and the tariff chart note add that quarters before 1 January count with the rules of 2026 (`beJaarWisselTekst`).
+  The label tooltip (`nieuwTitel`) does not.
+
+Open, not fixed:
+
+- The Fact(uur)checker and Financieel read Balans' export amount from 2027 differently: both ask `results-v2-api`
+  with `include_vat=1`; Financieel divides export by 1.21, the checker takes it as invoiced. One of them is 21% off on
+  export; which one is known once the API returns a 2027 day or a 2027 invoice exists.
+- Other installations: the three own tiles show "…" while less than 90% of the 24 hours is measured (a new
+  installation, an inverter offline for hours); without battery counters Financieel keeps saying that provisional
+  days get their correction later, and "Gemiste handel" stays on "—"; with method "omvormer" samples without `po`
+  inside a quarter count towards coverage but not towards the sums.
+- A browser in another time zone: the popup of "Resultaat vandaag" takes the year for the correction from local
+  midnight.
+- Seen live on 31-12-2026: TenneT answered every `live` request with HTTP 429 (Retry-After one second), five times
+  in a row; the shared budget then blocks the settlement requests as well, so the plan page could not fill the days
+  the dashboard had been closed. Same code as 7.8; cause not found (another user of the key, or TenneT). The plan
+  page only says that the planner waits, not why.
